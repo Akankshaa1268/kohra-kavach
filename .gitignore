@@ -1,0 +1,11 @@
+node_modules/
+.next/
+out/
+cdk.out/
+*.log
+.env*
+!.env.example
+infra/cdk-outputs.json
+.DS_Store
+setup-log.txt
+deploy-log.txt

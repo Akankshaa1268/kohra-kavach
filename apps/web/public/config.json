@@ -1,0 +1,6 @@
+{
+  "region": "ap-south-1",
+  "identityPoolId": "REPLACE_AFTER_DEPLOY",
+  "iotEndpoint": "REPLACE_AFTER_DEPLOY",
+  "apiUrl": "REPLACE_AFTER_DEPLOY"
+}
