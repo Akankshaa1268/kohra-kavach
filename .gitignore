@@ -9,3 +9,5 @@ infra/cdk-outputs.json
 .DS_Store
 setup-log.txt
 deploy-log.txt
+push-log.txt
+step2-log.txt

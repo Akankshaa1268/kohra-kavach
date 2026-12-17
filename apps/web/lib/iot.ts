@@ -1,8 +1,8 @@
 'use client';
 import mqtt, { type MqttClient } from 'mqtt';
-import { fromCognitoIdentityPool } from '@aws-sdk/credential-providers';
 import { loadConfig } from './config';
 import { presignIotUrl } from './sigv4';
+import { guestCredentials } from './cognito';
 
 export interface IotConnection {
   client: MqttClient;
@@ -16,8 +16,7 @@ export interface IotConnection {
  */
 export async function connectIot(clientId: string, onStatus?: (s: string) => void): Promise<IotConnection> {
   const cfg = await loadConfig();
-  const provider = fromCognitoIdentityPool({ identityPoolId: cfg.identityPoolId, clientConfig: { region: cfg.region } });
-  const sign = async () => presignIotUrl(cfg.iotEndpoint, cfg.region, await provider());
+  const sign = async () => presignIotUrl(cfg.iotEndpoint, cfg.region, await guestCredentials(cfg.identityPoolId, cfg.region));
   let url = await sign();
   const refresh = setInterval(async () => { try { url = await sign(); } catch { /* keep old */ } }, 4 * 60 * 1000);
 

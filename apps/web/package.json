@@ -9,7 +9,6 @@
   },
   "dependencies": {
     "@kk/core": "*",
-    "@aws-sdk/credential-providers": "^3.700.0",
     "maplibre-gl": "^5.0.0",
     "mqtt": "^5.10.0",
     "next": "^15.1.0",
