@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Stack, StackProps, CfnOutput, Duration, RemovalPolicy, Aws } from 'aws-cdk-lib';
-import { Construct } from 'constructs';
+import { Stack, type StackProps, CfnOutput, Duration, RemovalPolicy, Aws } from 'aws-cdk-lib';
+import type { Construct } from 'constructs';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as iot from 'aws-cdk-lib/aws-iot';
@@ -48,7 +48,7 @@ export class KohraKavachStack extends Stack {
     });
 
     // ---------- IoT endpoint (account specific) ----------
-    const endpoint = new AwsCustomResource(this, 'IotEndpoint', {
+    const endpoint = new AwsCustomResource(this, 'IotEndpointLookup', {
       onUpdate: {
         service: 'Iot',
         action: 'describeEndpoint',
@@ -90,6 +90,9 @@ export class KohraKavachStack extends Stack {
     aiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['polly:SynthesizeSpeech'], resources: ['*'] }));
 
     // ---------- Crash SOS: an SNS topic that emails (or texts) whoever subscribes ----------
+    const fogFn = new NodejsFunction(this, 'FogFn', { ...common, entry: path.join(root, 'services/src/fog.ts'), handler: 'handler' });
+    fog.grantWriteData(fogFn);
+
     const sosTopic = new sns.Topic(this, 'SosTopic', { displayName: 'Kohra Kavach SOS' });
     if (process.env.SOS_EMAIL) sosTopic.addSubscription(new subs.EmailSubscription(process.env.SOS_EMAIL));
     const sosFn = new NodejsFunction(this, 'SosFn', { ...common, entry: path.join(root, 'services/src/sos.ts'), handler: 'handler', environment: { ...common.environment, SOS_TOPIC_ARN: sosTopic.topicArn } });
@@ -118,6 +121,7 @@ export class KohraKavachStack extends Stack {
     rule('TelemetryRule', "SELECT * FROM 'kk/telemetry/+'", ingestFn);
     rule('EventsRule', "SELECT * FROM 'kk/events/+'", hazardFn);
     rule('SosRule', "SELECT * FROM 'kk/sos/+'", sosFn);
+    rule('FogRule', "SELECT * FROM 'kk/fog/+'", fogFn);
 
     // ---------- Guest access for browsers (no login screen) ----------
     const pool = new cognito.CfnIdentityPool(this, 'GuestPool', { allowUnauthenticatedIdentities: true, identityPoolName: 'kohra_kavach_guests' });

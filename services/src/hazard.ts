@@ -17,7 +17,13 @@ export const handler = async (ev: VehicleEvent & { road?: string; heading?: numb
   const snap = snapToRoad(road, ev.lat, ev.lon);
 
   // Direction: trust what ingest last stored for this vehicle, else the heading in the event.
-  const prev = await ddb.send(new GetCommand({ TableName: env.vehicles, Key: { vid: ev.vid } }));
+  const [prev, fogNow] = await Promise.all([
+    ddb.send(new GetCommand({ TableName: env.vehicles, Key: { vid: ev.vid } })),
+    ddb.send(new GetCommand({ TableName: env.fog, Key: { segment: road.id } })).catch(() => ({ Item: undefined }))
+  ]);
+  // Use the latest fog photo reading for this road if it is fresh, else the default.
+  const fogItem = fogNow.Item as { visibilityM?: number; ts?: number } | undefined;
+  const visibilityM = fogItem?.visibilityM && started - (fogItem.ts ?? 0) < 10 * 60000 ? fogItem.visibilityM : env.defaultVisibilityM;
   const dir: 1 | -1 = (prev.Item?.dir as 1 | -1) ?? directionOf(snap.bearing, ev.heading);
 
   const hazard: HazardPoint = {
@@ -40,7 +46,7 @@ export const handler = async (ev: VehicleEvent & { road?: string; heading?: numb
   }));
   const vehicles = (q.Items ?? []) as VehicleState[];
   const affected = findAffected(hazard, vehicles, started);
-  const alerts = affected.map((a) => buildAlert(hazard, a, env.defaultVisibilityM, started));
+  const alerts = affected.map((a) => buildAlert(hazard, a, visibilityM, started));
 
   await Promise.all(alerts.map((al) => publish(`kk/alerts/${al.vid}`, al)));
 

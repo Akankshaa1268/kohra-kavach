@@ -13,6 +13,10 @@ if errorlevel 1 (
   exit /b 1
 )
 echo  [3/4] Saving to GitHub...
+if exist untrack.txt (
+  for /f %%f in (untrack.txt) do git rm --cached -q %%f >> local-log.txt 2>&1
+  del untrack.txt
+)
 git add -A >> local-log.txt 2>&1
 if exist commit-msg.txt (
   git commit -F commit-msg.txt >> local-log.txt 2>&1

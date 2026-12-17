@@ -1,5 +1,5 @@
 'use client';
-/** Sound, vibration and voice for warnings. Polly clips replace speechSynthesis on Day 2. */
+/** Sound, vibration and the browser voice. On AWS, lib/ai.ts speaks with Amazon Polly and falls back to this. */
 let ctx: AudioContext | undefined;
 
 /** Must be called from a tap (Start button) so browsers allow sound later. */

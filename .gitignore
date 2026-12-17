@@ -17,3 +17,6 @@ apps/web/tsconfig.tsbuildinfo
 *.tsbuildinfo
 commit-msg.txt
 reword.sed
+setup.bat
+step2.bat
+untrack.txt
