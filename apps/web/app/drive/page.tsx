@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { YAMUNA, PROFILES, pointAtChainage, snapToRoad, kmLabel, safeSpeedKmh, isHardBrake, type Alert, type VehicleType } from '@kk/core';
+import { YAMUNA, PROFILES, EMERGENCY, pointAtChainage, snapToRoad, kmLabel, safeSpeedKmh, isHardBrake, isCrashSpike, nearestHospital, type Alert, type VehicleType } from '@kk/core';
 import { connectIot, newId, type IotConnection } from '@/lib/iot';
 import { beep, speak, unlockAudio, vibrate } from '@/lib/alarm';
 
@@ -9,6 +9,8 @@ type Mode = 'demo' | 'gps';
 type Lang = 'hi' | 'en';
 const VISIBILITY_M = 40; // Day 3: replaced by the AI fog reading
 const ALERT_HOLD_MS = 12000;
+const SOS_COUNTDOWN_S = 10;
+const TICK_S = 0.25;
 const ICONS: Record<VehicleType, string> = {
   bike: 'M5.5 17.5a3 3 0 1 0 0-.01M18.5 17.5a3 3 0 1 0 0-.01M5.5 17.5 9 10h5l4.5 7.5M9 10l-1.5-3H5M14 10l1.5-3H18',
   car: 'M3 16v-3l2-5h14l2 5v3zM6.5 16.5a1.5 1.5 0 1 0 0-.01M17.5 16.5a1.5 1.5 0 1 0 0-.01M3 13h18',
@@ -17,7 +19,8 @@ const ICONS: Record<VehicleType, string> = {
 };
 
 interface Pos { lat: number; lon: number; heading: number; speedKmh: number; chainageM: number }
-interface LiveAlert extends Alert { receivedAt: number }
+interface LiveAlert extends Alert { receivedAt: number; chAt: number }
+interface Crash { at: number; sosSent: boolean; cancelled: boolean; hospital: string; distanceKm: number }
 
 export default function DrivePage() {
   const [phase, setPhase] = useState<'setup' | 'drive'>('setup');
@@ -29,6 +32,8 @@ export default function DrivePage() {
   const [demoSpeed, setDemoSpeed] = useState(60);
   const [alert, setAlert] = useState<LiveAlert | null>(null);
   const [sent, setSent] = useState<string | null>(null);
+  const [crash, setCrash] = useState<Crash | null>(null);
+  const [stoppedSafely, setStoppedSafely] = useState(false);
   const [, setTick] = useState(0);
 
   const vid = useRef(newId('veh'));
@@ -36,6 +41,13 @@ export default function DrivePage() {
   const posRef = useRef<Pos | null>(null);
   const demoCh = useRef(118000);
   const demoSpeedRef = useRef(60);
+  const speedRef = useRef(60);
+  const autoTarget = useRef<number | null>(null);
+  const autoReactAt = useRef(0);
+  const stopReported = useRef(false);
+  const alertRef = useRef<LiveAlert | null>(null);
+  const crashRef = useRef<Crash | null>(null);
+  const ticks = useRef(0);
   const lastBrakeAt = useRef(0);
   const speedHist = useRef<{ t: number; v: number }[]>([]);
   const vtypeRef = useRef(vtype);
@@ -43,6 +55,8 @@ export default function DrivePage() {
   vtypeRef.current = vtype;
   langRef.current = lang;
   demoSpeedRef.current = demoSpeed;
+  alertRef.current = alert;
+  crashRef.current = crash;
 
   const setPosition = (p: Pos) => { posRef.current = p; setPos(p); };
 
@@ -50,30 +64,62 @@ export default function DrivePage() {
     const p = posRef.current;
     if (!p || !conn.current) return;
     const now = Date.now();
-    if (now - lastBrakeAt.current < 8000) return;
+    if (kind !== 'crash' && now - lastBrakeAt.current < 8000) return;
     lastBrakeAt.current = now;
     conn.current.publish(`kk/events/${vid.current}`, { vid: vid.current, type: vtypeRef.current, kind, lat: p.lat, lon: p.lon, speedKmh: p.speedKmh, heading: p.heading, road: 'yamuna', ts: now });
-    setSent(kind === 'crash' ? 'Crash reported' : 'Hard brake sent · warning vehicles behind you');
+    setSent(kind === 'crash' ? 'Crash reported · vehicles behind you are being warned' : kind === 'stop' ? 'You stopped · warning vehicles behind you' : 'Hard brake sent · warning vehicles behind you');
     setTimeout(() => setSent(null), 4000);
   }, []);
 
-  // Telemetry: once a second, publish where we are.
+  // Every 250 ms: move the demo vehicle (it brakes by itself when warned); once a second, publish where we are.
   useEffect(() => {
     if (phase !== 'drive') return;
     const id = setInterval(() => {
+      const now = Date.now();
+      ticks.current++;
       if (mode === 'demo') {
-        demoCh.current += demoSpeedRef.current / 3.6;
+        const prof = PROFILES[vtypeRef.current];
+        const target = autoTarget.current ?? demoSpeedRef.current;
+        let v = speedRef.current;
+        if (now >= autoReactAt.current && v !== target) {
+          const step = (v > target ? prof.decelMs2 : 1.5) * 3.6 * TICK_S;
+          v = v > target ? Math.max(target, v - step) : Math.min(target, v + step);
+        }
+        speedRef.current = v;
+        demoCh.current += (v / 3.6) * TICK_S;
         const pt = pointAtChainage(YAMUNA, demoCh.current);
-        setPosition({ lat: pt.lat, lon: pt.lon, heading: pt.bearing, speedKmh: demoSpeedRef.current, chainageM: demoCh.current });
+        setPosition({ lat: pt.lat, lon: pt.lon, heading: pt.bearing, speedKmh: v, chainageM: demoCh.current });
+        // Stopped because of a warning: we are now the hazard for whoever is behind us.
+        if (v === 0 && autoTarget.current === 0 && !stopReported.current) {
+          stopReported.current = true;
+          setStoppedSafely(true);
+          lastBrakeAt.current = 0;
+          sendEvent('stop');
+        }
       }
-      const p = posRef.current;
-      if (p && conn.current) {
-        conn.current.publish(`kk/telemetry/${vid.current}`, { vid: vid.current, type: vtypeRef.current, lat: p.lat, lon: p.lon, speedKmh: Math.round(p.speedKmh), heading: p.heading, road: 'yamuna', ts: Date.now() });
+      if (ticks.current % 4 === 0) {
+        const p = posRef.current;
+        if (p && conn.current) {
+          conn.current.publish(`kk/telemetry/${vid.current}`, { vid: vid.current, type: vtypeRef.current, lat: p.lat, lon: p.lon, speedKmh: Math.round(p.speedKmh), heading: p.heading, road: 'yamuna', ts: now });
+        }
+        setAlert((a) => (a && !stopReported.current && now - a.receivedAt > ALERT_HOLD_MS ? null : a));
       }
-      setAlert((a) => (a && Date.now() - a.receivedAt > ALERT_HOLD_MS ? null : a));
-    }, 1000);
+    }, TICK_S * 1000);
     return () => clearInterval(id);
-  }, [phase, mode]);
+  }, [phase, mode, sendEvent]);
+
+  // Crash countdown: if nobody taps "I'm OK" in time, send the SOS.
+  useEffect(() => {
+    if (!crash || crash.sosSent || crash.cancelled) return;
+    const id = setInterval(() => {
+      const c = crashRef.current;
+      if (!c || c.sosSent || c.cancelled) return;
+      if (Date.now() - c.at >= SOS_COUNTDOWN_S * 1000) sendSos();
+      else setTick((t) => t + 1);
+    }, 250);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [crash]);
 
   // Smooth countdown redraw while a warning is on screen.
   useEffect(() => {
@@ -106,10 +152,12 @@ export default function DrivePage() {
       if (!a) return;
       const mag = Math.hypot(a.x ?? 0, a.y ?? 0, a.z ?? 0);
       const now = Date.now();
+      if (isCrashSpike(mag)) { triggerCrash(); return; }
       if (isHardBrake(mag)) { since ||= now; if (now - since >= 500) { sendEvent('brake'); since = 0; } } else since = 0;
     };
     window.addEventListener('devicemotion', onMotion);
     return () => window.removeEventListener('devicemotion', onMotion);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, sendEvent]);
 
   useEffect(() => () => conn.current?.close(), []);
@@ -121,6 +169,7 @@ export default function DrivePage() {
     setPhase('drive');
     setStatus('connecting');
     if (mode === 'demo') {
+      speedRef.current = demoSpeed;
       const pt = pointAtChainage(YAMUNA, demoCh.current);
       setPosition({ lat: pt.lat, lon: pt.lon, heading: pt.bearing, speedKmh: demoSpeed, chainageM: demoCh.current });
     }
@@ -131,7 +180,19 @@ export default function DrivePage() {
       c.client.on('message', (_t, buf) => {
         try {
           const a = JSON.parse(buf.toString()) as Alert;
-          setAlert({ ...a, receivedAt: Date.now() });
+          if (crashRef.current) return;
+          if (speedRef.current === 0 && stopReported.current) return; // already stopped and already warning others
+          setAlert({ ...a, receivedAt: Date.now(), chAt: posRef.current?.chainageM ?? 0 });
+          setStoppedSafely(false);
+          if (mode === 'demo') {
+            // The demo driver reacts like a real one would: brake to a stop, or slow to the safe speed.
+            const target = a.severity === 'CRITICAL' ? 0 : Math.min(speedRef.current, a.safeSpeedKmh);
+            if (autoTarget.current === null || target < autoTarget.current) {
+              autoTarget.current = target;
+              autoReactAt.current = Date.now() + 800;
+              stopReported.current = false;
+            }
+          }
           vibrate();
           beep(a.severity === 'CRITICAL' ? 3 : 2, a.severity === 'CRITICAL' ? 880 : 660);
           speak(langRef.current === 'hi' ? a.messageHi : a.messageEn, langRef.current);
@@ -140,6 +201,66 @@ export default function DrivePage() {
     } catch (e) {
       setStatus(`error: ${(e as Error).message}`);
     }
+  }
+
+  function driveOn() {
+    autoTarget.current = null;
+    stopReported.current = false;
+    setStoppedSafely(false);
+    setAlert(null);
+    setDemoSpeed(60);
+  }
+
+  function hardBrake() {
+    lastBrakeAt.current = 0;
+    autoTarget.current = 0;
+    autoReactAt.current = 0;
+    stopReported.current = true; // this tap already reports the brake
+    if (mode === 'demo') speedRef.current = Math.min(speedRef.current, 15);
+    sendEvent('brake');
+  }
+
+  function triggerCrash() {
+    if (crashRef.current && !crashRef.current.cancelled) return;
+    const p = posRef.current;
+    if (!p) return;
+    unlockAudio();
+    speedRef.current = 0;
+    autoTarget.current = 0;
+    stopReported.current = true;
+    const near = nearestHospital(p.lat, p.lon);
+    const c: Crash = { at: Date.now(), sosSent: false, cancelled: false, hospital: `${near.hospital.name}, ${near.hospital.city}`, distanceKm: near.distanceKm };
+    crashRef.current = c;
+    setCrash(c);
+    setAlert(null);
+    sendEvent('crash'); // warn the traffic behind straight away
+    vibrate([800, 200, 800, 200, 800]);
+    beep(4, 990);
+    speak(langRef.current === 'hi'
+      ? `दुर्घटना का पता चला। क्या आप ठीक हैं? ${SOS_COUNTDOWN_S} सेकंड में मदद भेजी जाएगी।`
+      : `Crash detected. Are you OK? Help will be sent in ${SOS_COUNTDOWN_S} seconds.`, langRef.current);
+  }
+
+  function sendSos() {
+    const c = crashRef.current;
+    const p = posRef.current;
+    if (!c || c.sosSent || !p || !conn.current) return;
+    const near = nearestHospital(p.lat, p.lon);
+    conn.current.publish(`kk/sos/${vid.current}`, {
+      vid: vid.current, type: vtypeRef.current, km: kmLabel(p.chainageM), lat: p.lat, lon: p.lon, ts: Date.now(),
+      hospital: { name: near.hospital.name, city: near.hospital.city, distanceKm: near.distanceKm }
+    });
+    const next = { ...c, sosSent: true };
+    crashRef.current = next;
+    setCrash(next);
+    speak(langRef.current === 'hi' ? 'मदद भेज दी गई है।' : 'Help is on the way.', langRef.current);
+  }
+
+  function imOk() {
+    if (!crashRef.current) return;
+    crashRef.current = null;
+    setCrash(null);
+    speak(langRef.current === 'hi' ? 'ठीक है। सावधान रहिए।' : 'OK. Stay safe.', langRef.current);
   }
 
   if (phase === 'setup') {
@@ -182,14 +303,15 @@ export default function DrivePage() {
   const safe = safeSpeedKmh(VISIBILITY_M, vtype);
   const live = status === 'live';
   const elapsed = alert ? (Date.now() - alert.receivedAt) / 1000 : 0;
-  const remaining = alert ? Math.max(0, Math.round(alert.distanceM - ((pos?.speedKmh ?? 0) / 3.6) * elapsed)) : 0;
+  void elapsed;
+  const remaining = alert ? Math.max(0, Math.round(alert.distanceM - Math.abs((pos?.chainageM ?? alert.chAt) - alert.chAt))) : 0;
   const critical = alert?.severity === 'CRITICAL';
-  const tone = alert ? (critical ? 'var(--hazard)' : 'var(--caution)') : 'var(--clear)';
+  const tone = stoppedSafely ? 'var(--clear)' : alert ? (critical ? 'var(--hazard)' : 'var(--caution)') : 'var(--clear)';
   const ringMax = alert ? Math.max(alert.distanceM, 1) : 100;
   const ringFrac = alert ? remaining / ringMax : Math.min(1, speed / 100);
 
   return (
-    <main className={critical ? 'flash' : undefined} style={{ minHeight: '100dvh', maxWidth: 480, margin: '0 auto', padding: '20px 18px 22px', display: 'flex', flexDirection: 'column', background: 'var(--bg)' }}>
+    <main className={critical && !stoppedSafely ? 'flash' : undefined} style={{ minHeight: '100dvh', maxWidth: 480, margin: '0 auto', padding: '20px 18px 22px', display: 'flex', flexDirection: 'column', background: 'var(--bg)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span className="pill" style={{ color: 'var(--caution)', borderColor: 'rgba(255,181,71,.35)' }}>{PROFILES[vtype].label.toUpperCase()}{mode === 'demo' ? ' · DEMO' : ''}</span>
         <span className="mono" style={{ fontSize: 12, color: live ? 'var(--clear)' : 'var(--caution)', display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -199,10 +321,10 @@ export default function DrivePage() {
       <p style={{ margin: '14px 0 0', fontSize: 14, color: 'var(--mute)' }}>{YAMUNA.name} · {pos ? kmLabel(pos.chainageM) : '…'} → Agra</p>
 
       <p className="mono" style={{ margin: '18px 0 0', textAlign: 'center', fontSize: 13, letterSpacing: '.18em', color: tone }}>
-        {alert ? (critical ? 'STOPPED VEHICLE AHEAD' : 'TRAFFIC BRAKING AHEAD') : 'ALL CLEAR'}
+        {stoppedSafely ? `STOPPED ${remaining} M BEFORE THE HAZARD` : alert ? (critical ? 'STOPPED VEHICLE AHEAD' : 'TRAFFIC BRAKING AHEAD') : 'ALL CLEAR'}
       </p>
       <h1 style={{ margin: '6px 0 0', textAlign: 'center', fontSize: alert ? 60 : 40, lineHeight: .92, fontWeight: 800, letterSpacing: '-.05em', color: alert ? tone : 'var(--fg)' }}>
-        {alert ? (critical ? 'BRAKE NOW' : 'SLOW DOWN') : 'Drive safe'}
+        {stoppedSafely ? 'Stopped safely' : alert ? (critical ? 'BRAKE NOW' : 'SLOW DOWN') : 'Drive safe'}
       </h1>
 
       <div style={{ position: 'relative', margin: '20px auto 0', width: 230, height: 230 }}>
@@ -211,8 +333,8 @@ export default function DrivePage() {
           <circle cx="115" cy="115" r="100" fill="none" stroke={tone} strokeWidth="12" strokeLinecap="round" strokeDasharray="628" strokeDashoffset={628 * (1 - ringFrac)} transform="rotate(-90 115 115)" style={{ transition: 'stroke-dashoffset .3s' }} />
         </svg>
         <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-          <span style={{ fontSize: 80, fontWeight: 600, letterSpacing: '-.05em', lineHeight: 1 }}>{alert ? remaining : speed}</span>
-          <span className="mono" style={{ fontSize: 13, color: 'var(--mute)' }}>{alert ? 'METRES' : 'KM/H'}</span>
+          <span style={{ fontSize: 80, fontWeight: 600, letterSpacing: '-.05em', lineHeight: 1 }}>{alert && !stoppedSafely ? remaining : speed}</span>
+          <span className="mono" style={{ fontSize: 13, color: 'var(--mute)' }}>{alert && !stoppedSafely ? 'METRES TO HAZARD' : 'KM/H'}</span>
         </div>
       </div>
 
@@ -247,11 +369,37 @@ export default function DrivePage() {
           </div>
         )}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-          <button className="btn btn-danger" style={{ minHeight: 56 }} onClick={() => { lastBrakeAt.current = 0; setDemoSpeed(0); sendEvent('brake'); }}>Hard brake</button>
-          <button className="btn" style={{ minHeight: 56 }} onClick={() => setDemoSpeed(60)}>Drive on</button>
+          <button className="btn btn-danger" style={{ minHeight: 56 }} onClick={hardBrake}>Hard brake</button>
+          <button className="btn" style={{ minHeight: 56 }} onClick={driveOn}>Drive on</button>
         </div>
+        <button className="btn" style={{ minHeight: 44, fontSize: 14, color: 'var(--mute)' }} onClick={triggerCrash}>Simulate crash</button>
         <p className="mono" style={{ margin: 0, textAlign: 'center', fontSize: 11, color: 'var(--dim)' }}>id {vid.current}</p>
       </div>
+      {crash && (
+        <div role="alertdialog" aria-label="Crash detected" style={{ position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(4,6,10,.94)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+          <div style={{ width: '100%', maxWidth: 420, textAlign: 'center' }}>
+            {!crash.sosSent ? (
+              <>
+                <p className="mono" style={{ margin: 0, fontSize: 13, letterSpacing: '.18em', color: 'var(--hazard)' }}>CRASH DETECTED</p>
+                <h1 style={{ margin: '8px 0 0', fontSize: 46, lineHeight: 1, fontWeight: 800, letterSpacing: '-.04em' }}>{lang === 'hi' ? 'क्या आप ठीक हैं?' : 'Are you OK?'}</h1>
+                <p style={{ margin: '18px 0 0', fontSize: 96, fontWeight: 700, color: 'var(--hazard)', lineHeight: 1 }}>{Math.max(0, Math.ceil(SOS_COUNTDOWN_S - (Date.now() - crash.at) / 1000))}</p>
+                <p style={{ margin: '8px 0 0', color: 'var(--mute)' }}>Sending SOS with your location to the control room and {crash.hospital}.</p>
+                <button className="btn btn-primary" onClick={imOk} style={{ marginTop: 22, width: '100%', minHeight: 64, fontSize: 20 }}>{lang === 'hi' ? 'मैं ठीक हूँ' : "I'm OK"}</button>
+                <button className="btn btn-danger" onClick={sendSos} style={{ marginTop: 10, width: '100%', minHeight: 52 }}>Send help now</button>
+              </>
+            ) : (
+              <>
+                <p className="mono" style={{ margin: 0, fontSize: 13, letterSpacing: '.18em', color: 'var(--clear)' }}>SOS SENT</p>
+                <h1 style={{ margin: '8px 0 0', fontSize: 40, lineHeight: 1.05, fontWeight: 800, letterSpacing: '-.04em' }}>Help is on the way</h1>
+                <p style={{ margin: '14px 0 0', color: 'var(--mute)', lineHeight: 1.5 }}>Nearest hospital: <b style={{ color: 'var(--fg)' }}>{crash.hospital}</b>, about {crash.distanceKm} km away. Vehicles behind you have been warned.</p>
+                <a className="btn btn-danger" href={`tel:${EMERGENCY.all}`} style={{ marginTop: 22, width: '100%', minHeight: 60, fontSize: 18 }}>Call {EMERGENCY.all}</a>
+                <a className="btn" href={`tel:${EMERGENCY.highway}`} style={{ marginTop: 10, width: '100%', minHeight: 50 }}>Highway helpline {EMERGENCY.highway}</a>
+                <button className="btn" onClick={imOk} style={{ marginTop: 10, width: '100%', minHeight: 44, color: 'var(--mute)' }}>Close</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </main>
   );
 }

@@ -15,3 +15,5 @@ aws-account.tmp
 local-log.txt
 apps/web/tsconfig.tsbuildinfo
 *.tsbuildinfo
+commit-msg.txt
+reword.sed
