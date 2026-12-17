@@ -3,13 +3,21 @@
   "private": true,
   "version": "0.1.0",
   "description": "Fog crash shield for Indian highways. WeMakeDevs x AWS Winter Hacks 2026.",
-  "workspaces": ["packages/*", "services", "infra", "apps/*"],
+  "workspaces": [
+    "packages/*",
+    "services",
+    "infra",
+    "apps/*"
+  ],
   "scripts": {
     "test": "npm run test -w @kk/core",
     "dev": "npm run dev -w @kk/web",
     "build:web": "npm run build -w @kk/web",
     "deploy": "npm run deploy -w @kk/infra",
-    "sync-config": "node infra/scripts/sync-config.mjs"
+    "sync-config": "node infra/scripts/sync-config.mjs",
+    "local": "node --experimental-strip-types --no-warnings local/relay.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

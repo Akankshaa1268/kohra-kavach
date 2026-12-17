@@ -86,15 +86,16 @@ export default function ControlPage() {
       }, 500);
 
       // First load from the API, then live over MQTT.
+      const cfg = await loadConfig().catch(() => null);
       try {
-        const cfg = await loadConfig();
+        if (!cfg) throw new Error('config.json missing');
         const r = await fetch(`${cfg.apiUrl}/state`);
         const s = await r.json();
         for (const v of s.vehicles ?? []) vehicles.current.set(v.vid, { ...v, seenAt: Date.now(), km: kmLabel(v.chainageM) });
       } catch (e) { note(`state: ${(e as Error).message}`); }
 
       try {
-        conn = await connectIot(newId('ctrl'), (s) => { setStatus(s); if (s === 'live') note('connected to AWS IoT Core'); });
+        conn = await connectIot(newId('ctrl'), (s) => { setStatus(s); if (s === 'live') note(cfg?.mode === 'local' ? 'connected to local relay' : 'connected to AWS IoT Core'); });
         conn.client.subscribe(['kk/telemetry/+', 'kk/hazards/+', 'kk/alerts/+'], { qos: 0 });
         conn.client.on('message', (topic, buf) => {
           let m: unknown;

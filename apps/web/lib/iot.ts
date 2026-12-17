@@ -16,9 +16,14 @@ export interface IotConnection {
  */
 export async function connectIot(clientId: string, onStatus?: (s: string) => void): Promise<IotConnection> {
   const cfg = await loadConfig();
-  const sign = async () => presignIotUrl(cfg.iotEndpoint, cfg.region, await guestCredentials(cfg.identityPoolId, cfg.region));
+  const local = cfg.mode === 'local';
+  const sign = async () => local
+    ? cfg.localMqttUrl!
+    : presignIotUrl(cfg.iotEndpoint, cfg.region, await guestCredentials(cfg.identityPoolId, cfg.region));
   let url = await sign();
-  const refresh = setInterval(async () => { try { url = await sign(); } catch { /* keep old */ } }, 4 * 60 * 1000);
+  const refresh = local
+    ? undefined
+    : setInterval(async () => { try { url = await sign(); } catch { /* keep old */ } }, 4 * 60 * 1000);
 
   const client = mqtt.connect(url, {
     clientId,
@@ -37,7 +42,7 @@ export async function connectIot(clientId: string, onStatus?: (s: string) => voi
   return {
     client,
     publish: (topic, payload) => { client.publish(topic, JSON.stringify(payload), { qos: 0 }); },
-    close: () => { clearInterval(refresh); client.end(true); }
+    close: () => { if (refresh) clearInterval(refresh); client.end(true); }
   };
 }
 

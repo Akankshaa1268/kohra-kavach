@@ -1,0 +1,192 @@
+/**
+ * Kohra Kavach LOCAL MODE.
+ * One small Node server that stands in for the AWS side while there is no AWS account:
+ *   - an MQTT-over-WebSocket broker (what AWS IoT Core does), on ws://<this computer>:8787/mqtt
+ *   - the ingest + hazard engine (what the two Lambdas do), using the same @kk/core logic
+ *   - GET /state and /health (what the HTTP API does)
+ * The web app switches to this when public/config.json says "mode": "local".
+ * Run: npm run local
+ */
+import http from 'node:http';
+import os from 'node:os';
+import { WebSocketServer } from 'ws';
+import mqttPacket from 'mqtt-packet';
+import { ROADS, YAMUNA, snapToRoad, directionOf, findAffected, buildAlert, kmLabel } from '../packages/core/src/index.ts';
+
+const PORT = Number(process.env.PORT ?? 8787);
+const VISIBILITY_M = Number(process.env.VISIBILITY_M ?? 40);
+const SEARCH_M = 1300;
+const MAX_OFFSET_M = 3000;
+
+const vehicles = new Map(); // vid -> VehicleState
+const hazards = [];         // recent hazard summaries
+const clients = new Set();  // { ws, id, subs: string[] }
+
+const t = () => new Date().toLocaleTimeString('en-IN', { hour12: false });
+const log = (...a) => console.log(`[${t()}]`, ...a);
+
+// ---------- broker ----------
+function matches(filter, topic) {
+  const f = filter.split('/');
+  const p = topic.split('/');
+  for (let i = 0; i < f.length; i++) {
+    if (f[i] === '#') return true;
+    if (i >= p.length) return false;
+    if (f[i] !== '+' && f[i] !== p[i]) return false;
+  }
+  return f.length === p.length;
+}
+
+function send(c, packet) {
+  if (c.ws.readyState === 1) c.ws.send(mqttPacket.generate(packet));
+}
+
+function fanout(topic, payload) {
+  for (const c of clients) {
+    if (c.subs.some((s) => matches(s, topic))) {
+      send(c, { cmd: 'publish', topic, payload, qos: 0, retain: false, dup: false });
+    }
+  }
+}
+
+function publishJson(topic, obj) {
+  fanout(topic, Buffer.from(JSON.stringify(obj)));
+}
+
+// ---------- "Lambdas" ----------
+function ingest(msg) {
+  if (!msg?.vid || typeof msg.lat !== 'number' || typeof msg.lon !== 'number') return;
+  const road = ROADS[msg.road ?? 'yamuna'] ?? YAMUNA;
+  const snap = snapToRoad(road, msg.lat, msg.lon);
+  if (snap.offsetM > MAX_OFFSET_M) return;
+  const dir = directionOf(snap.bearing, msg.heading);
+  if (!vehicles.has(msg.vid)) log(`+ ${msg.type ?? 'car'} ${msg.vid} joined at ${kmLabel(snap.chainageM)}`);
+  vehicles.set(msg.vid, {
+    vid: msg.vid,
+    type: msg.type ?? 'car',
+    road: road.id,
+    dir,
+    roadDir: `${road.id}#${dir}`,
+    chainageM: Math.round(snap.chainageM),
+    speedKmh: Math.round(msg.speedKmh ?? 0),
+    lat: msg.lat,
+    lon: msg.lon,
+    ts: msg.ts ?? Date.now(),
+    sim: !!msg.sim
+  });
+}
+
+function hazard(ev) {
+  const started = Date.now();
+  if (!ev?.vid || !ev.kind || ev.kind === 'sos_cancel') return;
+  const road = ROADS[ev.road ?? 'yamuna'] ?? YAMUNA;
+  const snap = snapToRoad(road, ev.lat, ev.lon);
+  const dir = vehicles.get(ev.vid)?.dir ?? directionOf(snap.bearing, ev.heading);
+  const h = {
+    id: `${ev.vid}-${ev.ts ?? started}`,
+    road: road.id,
+    dir,
+    chainageM: Math.round(snap.chainageM),
+    kind: ev.kind === 'crash' ? 'crash' : ev.kind === 'stop' ? 'stop' : 'brake',
+    sourceVid: ev.vid,
+    ts: ev.ts ?? started
+  };
+  const lo = dir === 1 ? h.chainageM - SEARCH_M : h.chainageM;
+  const hi = dir === 1 ? h.chainageM : h.chainageM + SEARCH_M;
+  const nearby = [...vehicles.values()].filter((v) => v.roadDir === `${road.id}#${dir}` && v.chainageM >= lo && v.chainageM <= hi);
+  const affected = findAffected(h, nearby, started);
+  const alerts = affected.map((a) => buildAlert(h, a, VISIBILITY_M, started));
+  for (const al of alerts) publishJson(`kk/alerts/${al.vid}`, al);
+
+  const summary = {
+    type: 'hazard',
+    hazard: { ...h, km: kmLabel(h.chainageM), lat: ev.lat, lon: ev.lon, vehicleType: ev.type },
+    warned: alerts.length,
+    critical: alerts.filter((a) => a.severity === 'CRITICAL').length,
+    latencyMs: Date.now() - (ev.ts ?? started)
+  };
+  publishJson(`kk/hazards/${road.id}`, summary);
+  hazards.push({ ...summary.hazard, warned: summary.warned, active: 1 });
+  while (hazards.length > 50) hazards.shift();
+  log(`! ${h.kind.toUpperCase()} by ${ev.vid} at ${summary.hazard.km} -> warned ${alerts.length} vehicle(s)` +
+      (alerts.length ? ` [${alerts.map((a) => `${a.vid} ${a.severity} ${a.distanceM}m`).join(', ')}]` : '') +
+      ` in ${summary.latencyMs} ms`);
+}
+
+function onPublish(topic, payload) {
+  fanout(topic, payload);
+  let msg;
+  try { msg = JSON.parse(payload.toString()); } catch { return; }
+  if (topic.startsWith('kk/telemetry/')) ingest(msg);
+  else if (topic.startsWith('kk/events/')) hazard(msg);
+}
+
+// ---------- HTTP (/state, /health) + WebSocket upgrade ----------
+const server = http.createServer((req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('content-type', 'application/json');
+  const path = (req.url ?? '/').split('?')[0];
+  if (path.endsWith('/health')) return res.end(JSON.stringify({ ok: true, mode: 'local', ts: Date.now() }));
+  if (path.endsWith('/state')) {
+    const now = Date.now();
+    return res.end(JSON.stringify({
+      vehicles: [...vehicles.values()].filter((v) => now - v.ts < 30000),
+      hazards: hazards.filter((h) => now - h.ts < 3 * 60000),
+      ts: now
+    }));
+  }
+  res.statusCode = 404;
+  res.end(JSON.stringify({ error: 'not found' }));
+});
+
+const wss = new WebSocketServer({ server });
+wss.on('connection', (ws) => {
+  const c = { ws, id: '?', subs: [] };
+  clients.add(c);
+  const parser = mqttPacket.parser({ protocolVersion: 4 });
+  parser.on('packet', (p) => {
+    switch (p.cmd) {
+      case 'connect':
+        c.id = p.clientId;
+        send(c, { cmd: 'connack', returnCode: 0, sessionPresent: false });
+        break;
+      case 'subscribe':
+        for (const s of p.subscriptions) if (!c.subs.includes(s.topic)) c.subs.push(s.topic);
+        send(c, { cmd: 'suback', messageId: p.messageId, granted: p.subscriptions.map(() => 0) });
+        break;
+      case 'unsubscribe':
+        c.subs = c.subs.filter((s) => !p.unsubscriptions.includes(s));
+        send(c, { cmd: 'unsuback', messageId: p.messageId });
+        break;
+      case 'publish':
+        if (p.qos === 1) send(c, { cmd: 'puback', messageId: p.messageId });
+        onPublish(p.topic, Buffer.isBuffer(p.payload) ? p.payload : Buffer.from(p.payload ?? ''));
+        break;
+      case 'pingreq':
+        send(c, { cmd: 'pingresp' });
+        break;
+      case 'disconnect':
+        ws.close();
+        break;
+    }
+  });
+  parser.on('error', () => ws.close());
+  ws.on('message', (data) => parser.parse(Buffer.isBuffer(data) ? data : Buffer.from(data)));
+  ws.on('close', () => clients.delete(c));
+  ws.on('error', () => clients.delete(c));
+});
+
+// Forget vehicles that stopped sending.
+setInterval(() => {
+  const now = Date.now();
+  for (const [vid, v] of vehicles) if (now - v.ts > 120000) vehicles.delete(vid);
+}, 10000);
+
+server.listen(PORT, '0.0.0.0', () => {
+  const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
+  console.log('');
+  console.log('  KOHRA KAVACH - local mode (stands in for AWS IoT Core + Lambdas)');
+  console.log(`  relay:  ws://localhost:${PORT}/mqtt   state: http://localhost:${PORT}/state`);
+  for (const ip of ips) console.log(`  same Wi-Fi: http://${ip}:3000  (relay ws://${ip}:${PORT}/mqtt)`);
+  console.log('  Keep this window open.\n');
+});

@@ -7,7 +7,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const outputs = JSON.parse(readFileSync(resolve(here, '../cdk-outputs.json'), 'utf8'));
 const o = outputs.KohraKavachStack;
 if (!o) throw new Error('KohraKavachStack outputs not found. Run the deploy first.');
-const config = { region: o.Region, identityPoolId: o.IdentityPoolId, iotEndpoint: o.IotEndpoint, apiUrl: o.ApiUrl };
+const config = { mode: 'aws', region: o.Region, identityPoolId: o.IdentityPoolId, iotEndpoint: o.IotEndpoint, apiUrl: o.ApiUrl };
 const target = resolve(here, '../../apps/web/public/config.json');
 writeFileSync(target, JSON.stringify(config, null, 2) + '\n');
 console.log('Wrote', target, config);
