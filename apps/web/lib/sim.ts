@@ -17,19 +17,20 @@ interface SimVehicle {
   reactAt: number;
   stoppedSince: number;
   reported: boolean;
+  resumeAt: number;
 }
 
 type Publish = (topic: string, payload: unknown) => void;
 
 const LAYOUT: { type: VehicleType; km: number; dir: 1 | -1; cruise: number }[] = [
-  { type: 'car', km: 124.6, dir: 1, cruise: 70 },
-  { type: 'truck', km: 124.2, dir: 1, cruise: 50 },
-  { type: 'car', km: 123.9, dir: 1, cruise: 65 },
-  { type: 'bus', km: 123.4, dir: 1, cruise: 55 },
-  { type: 'bike', km: 123.1, dir: 1, cruise: 45 },
-  { type: 'car', km: 122.7, dir: 1, cruise: 75 },
-  { type: 'truck', km: 121.9, dir: 1, cruise: 45 },
-  { type: 'car', km: 121.5, dir: 1, cruise: 60 },
+  { type: 'car', km: 124.6, dir: 1, cruise: 60 },
+  { type: 'truck', km: 124.38, dir: 1, cruise: 50 },
+  { type: 'car', km: 124.2, dir: 1, cruise: 60 },
+  { type: 'bus', km: 123.98, dir: 1, cruise: 55 },
+  { type: 'bike', km: 123.8, dir: 1, cruise: 45 },
+  { type: 'car', km: 123.6, dir: 1, cruise: 60 },
+  { type: 'truck', km: 123.35, dir: 1, cruise: 45 },
+  { type: 'car', km: 123.15, dir: 1, cruise: 55 },
   { type: 'car', km: 127.8, dir: -1, cruise: 70 },
   { type: 'truck', km: 128.3, dir: -1, cruise: 50 },
   { type: 'bus', km: 128.9, dir: -1, cruise: 55 },
@@ -48,6 +49,7 @@ export class TrafficSim {
   start() {
     if (this.timer) return;
     const tag = Math.random().toString(36).slice(2, 5);
+    this.ticks = 0;
     this.vehicles = LAYOUT.map((l, i) => ({
       vid: `sim-${l.type}-${tag}${String(i + 1).padStart(2, '0')}`,
       type: l.type,
@@ -58,7 +60,8 @@ export class TrafficSim {
       target: l.cruise,
       reactAt: 0,
       stoppedSince: 0,
-      reported: false
+      reported: false,
+      resumeAt: 0
     }));
     this.timer = setInterval(() => this.tick(0.25), 250);
   }
@@ -79,6 +82,7 @@ export class TrafficSim {
       v.target = target;
       v.reactAt = Date.now() + 700;
       v.reported = false;
+      v.resumeAt = Date.now() + 15000;
     }
     return true;
   }
@@ -113,6 +117,8 @@ export class TrafficSim {
         const step = (v.speed > v.target ? prof.decelMs2 : 1.2) * 3.6 * dt;
         v.speed = v.speed > v.target ? Math.max(v.target, v.speed - step) : Math.min(v.target, v.speed + step);
       }
+      // A slowed (not stopped) vehicle speeds back up once the warning has passed.
+      if (v.target > 0 && v.target < v.cruise && now > v.resumeAt) v.target = v.cruise;
       v.ch += v.dir * (v.speed / 3.6) * dt;
       if (v.ch > 150000) v.ch = 110000;
       if (v.ch < 105000) v.ch = 140000;

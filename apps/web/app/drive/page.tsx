@@ -39,7 +39,7 @@ export default function DrivePage() {
   const vid = useRef(newId('veh'));
   const conn = useRef<IotConnection | null>(null);
   const posRef = useRef<Pos | null>(null);
-  const demoCh = useRef(118000);
+  const demoCh = useRef(122600);
   const demoSpeedRef = useRef(60);
   const speedRef = useRef(60);
   const autoTarget = useRef<number | null>(null);
@@ -290,7 +290,7 @@ export default function DrivePage() {
           ))}
         </div>
         <p style={{ margin: '10px 4px 0', fontSize: 13, color: 'var(--dim)', lineHeight: 1.45 }}>
-          {mode === 'demo' ? 'Puts you on the Yamuna Expressway at km 118, driving towards Agra. Sensors still work.' : 'Uses your real location and speed.'}
+          {mode === 'demo' ? 'Puts you on the Yamuna Expressway at km 122.6, just behind the simulated traffic, driving towards Agra. Sensors still work.' : 'Uses your real location and speed.'}
         </p>
         <button className="btn btn-primary" onClick={start} style={{ marginTop: 'auto', minHeight: 60, fontSize: 17 }}>Start driving →</button>
         <p style={{ margin: '10px 0 0', textAlign: 'center', fontSize: 12, color: 'var(--dim)' }}>Never touch your phone while driving. Warnings are spoken.</p>

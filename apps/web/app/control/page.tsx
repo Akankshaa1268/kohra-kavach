@@ -42,6 +42,7 @@ export default function ControlPage() {
   const connRef = useRef<IotConnection | null>(null);
   const simRef = useRef<TrafficSim | null>(null);
   const noteRef = useRef<(s: string) => void>(() => {});
+  const mapRef = useRef<import('maplibre-gl').Map | null>(null);
 
   useEffect(() => {
     let conn: IotConnection | undefined;
@@ -66,6 +67,7 @@ export default function ControlPage() {
         pitch: 45,
         attributionControl: { compact: true }
       });
+      mapRef.current = map;
       map.addControl(new maplibre.NavigationControl({ visualizePitch: true }), 'top-right');
       map.on('load', () => {
         if (!map) return;
@@ -165,6 +167,7 @@ export default function ControlPage() {
     simRef.current = new TrafficSim((t, p) => c.publish(t, p), (s) => noteRef.current(s));
     simRef.current.start();
     setSimOn(true);
+    mapRef.current?.flyTo({ center: [77.858, 27.376], zoom: 12.8, pitch: 50, duration: 2500 });
     noteRef.current('simulated traffic started · 12 vehicles');
   }
 
