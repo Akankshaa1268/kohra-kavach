@@ -1,0 +1,46 @@
+/* Landing page (V0 refined design). Colours come from the dark V0 palette. */
+.v0 { --bg2:#070a10; --fg2:#dfe7f0; --fogDeep:#5d7088; --glowMid:#7a1f3a; --speck:#cfd9e6; --btn:#eef3f8; --onBtn:#04060a; --road:#0a0e15; --lane:rgba(255,207,153,.22); --veil:rgba(185,199,216,.16);
+  width:100%; background:var(--bg); color:var(--fg); font-family:'Inter Tight',system-ui,sans-serif; overflow:hidden; }
+.v0 a:hover { opacity:.88 }
+.v0 .mono { font-family:'JetBrains Mono',monospace }
+.v0 .ser { font-family:'Instrument Serif',serif; font-style:italic; font-weight:400; color:var(--peach) }
+@keyframes v0Up{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:none}}
+@keyframes v0WaveA{from{transform:translateX(-26px)}to{transform:translateX(26px)}}
+@keyframes v0WaveB{from{transform:translateX(22px)}to{transform:translateX(-22px)}}
+@keyframes v0Dash{to{stroke-dashoffset:-120}}
+@keyframes v0Sonar{0%{opacity:0;transform:scale(.25)}15%{opacity:.85}100%{opacity:0;transform:scale(1.15)}}
+@keyframes v0Twinkle{0%,100%{opacity:.15}50%{opacity:.7}}
+@keyframes v0Pulse{0%,100%{opacity:.35}50%{opacity:1}}
+@keyframes v0Marq{to{transform:translateX(-50%)}}
+@keyframes v0Lane{to{background-position:120px 0}}
+@keyframes v0Ripple{0%{transform:translate(-50%,-50%) scale(.3);opacity:1}100%{transform:translate(-50%,-50%) scale(3.4);opacity:0}}
+@keyframes v0Grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes v0Scan{0%{top:6%}100%{top:88%}}
+@keyframes v0Bar{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
+@keyframes v0Count{from{stroke-dashoffset:0}to{stroke-dashoffset:302}}
+@keyframes v0Float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+@keyframes v0Breathe{0%,100%{opacity:.75}50%{opacity:1}}
+.v0-up{animation:v0Up .9s cubic-bezier(.2,.7,.2,1) both}
+.v0-waveA{animation:v0WaveA 7s ease-in-out infinite alternate}
+.v0-waveB{animation:v0WaveB 9s ease-in-out infinite alternate}
+.v0-waveC{animation:v0WaveA 12s ease-in-out infinite alternate-reverse}
+.v0-dash{animation:v0Dash 1.6s linear infinite}
+.v0-sonar{animation:v0Sonar 3.6s ease-out infinite;transform-box:fill-box;transform-origin:center}
+.v0-twinkle{animation:v0Twinkle 3s ease-in-out infinite}
+.v0-pulse{animation:v0Pulse 1.2s ease-in-out infinite}
+.v0-marq{animation:v0Marq 40s linear infinite}
+.v0-lane{animation:v0Lane 1.2s linear infinite}
+.v0-ripple{animation:v0Ripple 1.4s ease-out infinite}
+.v0-grow{animation:v0Grow 2.4s cubic-bezier(.2,.7,.2,1) infinite alternate;transform-origin:left center}
+.v0-scan{animation:v0Scan 2.2s ease-in-out infinite alternate}
+.v0-bar{animation:v0Bar 1s ease-in-out infinite;transform-origin:center}
+.v0-count{animation:v0Count 10s linear infinite}
+.v0-float{animation:v0Float 5s ease-in-out infinite}
+.v0-breathe{animation:v0Breathe 4s ease-in-out infinite}
+.v0-card{transition:transform .35s cubic-bezier(.2,.7,.2,1),border-color .35s}
+.v0-card:hover{transform:translateY(-6px)}
+.v0-cta{display:inline-flex;align-items:center;gap:8px;background:var(--btn);color:var(--onBtn);font-weight:600;font-size:16px;padding:15px 26px;border-radius:999px}
+.v0-ghost{font-weight:500;font-size:16px;padding:14px 26px;border-radius:999px;border:1px solid var(--line2);background:color-mix(in srgb,var(--bg) 55%,transparent);backdrop-filter:blur(6px)}
+.v0-kick{margin:0;font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim)}
+.v0-h2{margin:0;font-size:clamp(36px,4.2vw,56px);line-height:1;letter-spacing:-.04em;font-weight:600}
+.v0-box{background:var(--card);border:1px solid var(--line2)}
