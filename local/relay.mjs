@@ -126,7 +126,7 @@ function hazard(ev) {
     hazard: { ...h, km: kmLabel(h.chainageM), lat: ev.lat, lon: ev.lon, vehicleType: ev.type },
     warned: alerts.length,
     critical: alerts.filter((a) => a.severity === 'CRITICAL').length,
-    latencyMs: Date.now() - (ev.ts ?? started)
+    latencyMs: Math.max(0, Date.now() - (ev.ts ?? started))
   };
   publishJson(`kk/hazards/${road.id}`, summary);
   hazards.push({ ...summary.hazard, warned: summary.warned, active: 1 });

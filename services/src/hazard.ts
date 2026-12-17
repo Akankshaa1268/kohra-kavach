@@ -49,7 +49,7 @@ export const handler = async (ev: VehicleEvent & { road?: string; heading?: numb
     hazard: { ...hazard, km: kmLabel(hazard.chainageM), lat: ev.lat, lon: ev.lon, vehicleType: ev.type },
     warned: alerts.length,
     critical: alerts.filter((a) => a.severity === 'CRITICAL').length,
-    latencyMs: Date.now() - (ev.ts ?? started)
+    latencyMs: Math.max(0, Date.now() - (ev.ts ?? started))
   };
   await Promise.all([
     publish(`kk/hazards/${road.id}`, summary),
