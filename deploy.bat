@@ -42,7 +42,13 @@ if "%ACCT%"=="" (
 echo AWS account %ACCT% >> %LOG%
 set CDK_DEFAULT_ACCOUNT=%ACCT%
 
-echo [2/5] Building website to check it compiles...
+echo.
+set SOS_EMAIL=
+set /p SOS_EMAIL= Email for crash SOS alerts (press Enter to skip): 
+echo [2/5] Installing packages and building the website...
+echo --- npm install --- >> %LOG%
+call npm install --no-fund --no-audit >> %LOG% 2>&1
+echo EXIT npm install %errorlevel% >> %LOG%
 echo --- build web --- >> %LOG%
 call npm run build:web >> %LOG% 2>&1
 echo EXIT build %errorlevel% >> %LOG%
@@ -62,7 +68,7 @@ cd ..
 echo [5/5] Saving and pushing to GitHub...
 echo --- git --- >> %LOG%
 git add -A >> %LOG% 2>&1
-git commit -m "Fix web types, deploy AWS backend, add live config" >> %LOG% 2>&1
+git commit -m "deploy the aws backend and point the site at it" >> %LOG% 2>&1
 git push >> %LOG% 2>&1
 echo EXIT push %errorlevel% >> %LOG%
 echo ==== DONE ==== >> %LOG%

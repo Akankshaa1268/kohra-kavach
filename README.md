@@ -1,47 +1,109 @@
-# Kohra Kavach · कोहरा कवच
+# Kohra Kavach (कोहरा कवच)
 
-**Fog crash shield for Indian highways.** When one vehicle brakes hard in fog, every vehicle behind it on the same road gets a loud, personal warning in under a second. No new cars or hardware, just phones and AWS.
+**Fog hides the road. Not the danger.**
 
-> Built for WeMakeDevs × AWS Winter Hacks 2026 · Team Gajar Ka Halwa Era
+When one vehicle brakes hard in fog, every vehicle behind it gets a warning on its phone in under a second: a red screen, a vibration and a voice in Hindi or English. Heavy trucks and buses are warned first, because they need the most room to stop.
+
+Built solo for WeMakeDevs × AWS Winter Hacks 2026.
 
 ## Why
-- India recorded **1,84,769 road deaths in 2025**, the highest ever (MoRTH, *Road Accidents in India 2025*).
-- **25.9%** of crashes were rear-end "hit from back" crashes, the crash fog causes.
-- On **16 Dec 2025**, a fog pileup on the Yamuna Expressway near Mathura killed **13 people**. The drivers behind never saw the first stop.
 
-## How it works
-1. A phone feels a hard brake (motion sensor or GPS) and sends it to **AWS IoT Core**.
-2. A **Lambda** hazard engine finds every vehicle behind it, on the same road and direction, inside its own warning range (trucks 1.2 km, buses 1 km, cars 500 m), using **DynamoDB**.
-3. Each one gets its own warning: red screen, distance countdown, vibration, and a voice in Hindi or English, plus a safe speed for the fog.
+On 16 December 2025, buses and cars piled up in dense fog on the Yamuna Expressway near Mathura and caught fire. Thirteen people died. Nobody behind could see the first vehicle stop. India lost 1,84,769 people on its roads in 2025, and about a quarter of crashes are rear end crashes, which is exactly the crash fog causes.
+
+In fog you can see about 40 metres. At 80 km/h a car needs about 80 metres to stop and a loaded truck needs well over 100. The only way to stop in time is to know before you can see.
+
+## What it does
+
+| | |
+|---|---|
+| **Hard brake to warning in milliseconds** | A phone that feels a hard brake (or a driver tapping the button) sends an event. The backend finds every vehicle on the same road, in the same direction, behind it and inside its warning range, and sends each one its own warning. |
+| **Heavy vehicles first** | Trucks are warned 1.2 km back, buses 1 km, cars and bikes 500 m. Close vehicles get **BRAKE NOW**, further ones get **SLOW DOWN** with a safe speed. |
+| **Chain reaction protection** | A vehicle that has to stop reports its own stop, so the warning ripples back down the queue the way a pileup would, but ahead of it. |
+| **Safe speed for the fog** | Safe speed is the speed at which you can stop inside 60% of what you can see, using reaction time and braking for each vehicle type. |
+| **AI fog vision** | Take a photo of the road. Amazon Bedrock (Nova Lite, vision) estimates the visibility and the app sets a new safe speed. Without AWS, an on-device haze estimate is used. |
+| **Hindi voice co-pilot** | Ask "कितना कोहरा है आगे?" and get a spoken answer built from live road data: fog, safe speed, the nearest hazard ahead, the nearest hospital. Bedrock answers, Amazon Polly (voice Kajal) speaks. |
+| **Crash SOS** | A crash (a 4g jolt, or the demo button) warns the traffic behind straight away, then asks "क्या आप ठीक हैं?" for 10 seconds. With no answer it sends an SOS with the exact km, a map link and the nearest hospital, through Amazon SNS, and shows it in the control room. |
+| **Control room** | A live map for highway police: every vehicle, every hazard, every warning, every SOS, plus a traffic simulator to test chain reactions. |
+
+## Three screens
+
+* `/` the landing page
+* `/drive` the driver screen for a phone (demo drive or real GPS)
+* `/control` the control room for a laptop, with the traffic simulator
 
 ## Architecture
+
 ```
- PHONE /drive          LAPTOP /control         LAPTOP /simulate
-      |  MQTT over WebSocket (Cognito guest credentials, kk/* only)
-      v
- AWS IoT Core ── kk/telemetry/+ ──> ingest λ ──> DynamoDB (vehicles, by road + km)
-             ── kk/events/+   ──> hazard λ ──> finds who's behind ──> kk/alerts/{vehicle}
-                                              └─> kk/hazards/{road} (control room)
- API Gateway ──> api λ (GET /state)
- Hosting: AWS Amplify · Infra: AWS CDK · Region: ap-south-1 (Mumbai)
+ phones (driver screen)                        laptop (control room)
+   │  telemetry every 1 s, events, SOS, fog       │  subscribes to everything
+   ▼                                              ▼
+ AWS IoT Core  (MQTT over WebSocket, guest access through a Cognito identity pool)
+   │ IoT rules
+   ├── kk/telemetry/+ ──► Lambda ingest ──► DynamoDB vehicles (GSI by road and direction, sorted by km)
+   ├── kk/events/+    ──► Lambda hazard ──► finds who is behind ──► publishes kk/alerts/{vehicle} and kk/hazards/{road}
+   └── kk/sos/+       ──► Lambda sos    ──► Amazon SNS (email or SMS)
+
+ HTTP API (API Gateway) ──► Lambda api  GET /state
+                        └─► Lambda ai   POST /fog (Bedrock vision), /copilot (Bedrock), /speak (Polly)
+
+ Hosting: AWS Amplify (static Next.js export).  Infrastructure: AWS CDK, one stack.
 ```
 
-## Repo
-| Folder | What |
+The warning logic lives in one shared package, `packages/core`, used by the Lambdas, the browser and the local relay, so all three always agree.
+
+## AWS services
+
+| Service | Job |
 |---|---|
-| `packages/core` | Shared logic: vehicle profiles, stopping distance, safe speed, road snapping, who-to-warn. Tested. |
-| `services` | Lambda handlers: `ingest`, `hazard`, `api`. |
-| `infra` | AWS CDK stack (everything in AWS). |
-| `apps/web` | Next.js static site: `/drive`, `/control`. |
+| IoT Core | live two way pipe to every phone |
+| Lambda | ingest, hazard engine, SOS, AI, API |
+| DynamoDB | where every vehicle is right now |
+| Cognito identity pool | guest credentials, no login while driving |
+| API Gateway (HTTP API) | state, fog vision, co-pilot, voice |
+| Bedrock (Amazon Nova Lite) | reads fog from a photo, answers the co-pilot |
+| Polly (Kajal, neural) | speaks Hindi and Indian English |
+| SNS | crash SOS |
+| Amplify | hosting |
+| CDK | all of the above as code |
 
-## Run it
+## Run it on your laptop (no AWS account needed)
+
 ```bash
 npm install
-npm test                 # core logic tests
-npm run deploy           # deploys AWS + writes apps/web/public/config.json (needs AWS credentials)
-npm run dev              # http://localhost:3000/drive  and  /control
+npm run build:web
+npm run local        # relay on http://localhost:8787 (stands in for IoT Core and the Lambdas)
 ```
-First deploy in a new account/region also needs: `npx cdk bootstrap` (run inside `infra/`).
 
-## Status
-Day 1 of the build (Dec 17). Simulator, Polly voice, crash SOS, AI fog vision, voice co-pilot and the 3D control room are next.
+Open `http://localhost:8787/control/` and press **Start traffic**, then **Trigger incident**. Open `http://localhost:8787/drive/` in another tab, pick a vehicle and press **Start driving**. Phones on the same Wi-Fi can open the address the relay prints.
+
+On Windows, double-click `start-local.bat` to do all of this.
+
+## Deploy to AWS
+
+```bash
+aws configure                 # region ap-south-1
+cd infra && npx cdk bootstrap
+cd .. && npm run deploy       # deploys the stack and writes apps/web/public/config.json
+```
+
+Set `SOS_EMAIL` before deploying to get crash SOS emails. Then connect the repo in the Amplify console; it builds with `amplify.yml`. On Windows, `deploy.bat` does all of this.
+
+## Repo
+
+```
+packages/core   physics, road geometry, hazard engine, hospitals (shared)
+services        Lambda handlers: ingest, hazard, api, ai, sos
+infra           CDK stack
+apps/web        Next.js app: landing, driver screen, control room
+local           the local relay
+```
+
+Tests: `npm test`
+
+## Safety
+
+Never touch your phone while driving. Warnings are spoken and the screen is readable at a glance. Hospital locations in the demo are approximate.
+
+## Data
+
+MoRTH, Road Accidents in India 2025. PTI and Hindustan Times reporting on the Mathura pileup, 16 and 17 December 2025. Road geometry is an approximate centreline of the Yamuna Expressway.

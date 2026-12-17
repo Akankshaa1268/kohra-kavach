@@ -39,6 +39,7 @@ export default function ControlPage() {
   const [log, setLog] = useState<string[]>([]);
   const [sos, setSos] = useState<SosMsg[]>([]);
   const [simOn, setSimOn] = useState(false);
+  const [fog, setFog] = useState<{ visibilityM: number; level: string; km: string; source: string } | null>(null);
   const connRef = useRef<IotConnection | null>(null);
   const simRef = useRef<TrafficSim | null>(null);
   const noteRef = useRef<(s: string) => void>(() => {});
@@ -117,7 +118,7 @@ export default function ControlPage() {
       try {
         conn = await connectIot(newId('ctrl'), (s) => { setStatus(s); if (s === 'live') note(cfg?.mode === 'local' ? 'connected to local relay' : 'connected to AWS IoT Core'); });
         connRef.current = conn;
-        conn.client.subscribe(['kk/telemetry/+', 'kk/hazards/+', 'kk/alerts/+', 'kk/sos/+'], { qos: 0 });
+        conn.client.subscribe(['kk/telemetry/+', 'kk/hazards/+', 'kk/alerts/+', 'kk/sos/+', 'kk/fog/+'], { qos: 0 });
         conn.client.on('message', (topic, buf) => {
           let m: unknown;
           try { m = JSON.parse(buf.toString()); } catch { return; }
@@ -138,6 +139,10 @@ export default function ControlPage() {
             if (v) v.alertedUntil = Date.now() + 12000;
             simRef.current?.onAlert(a);
             setWarnings((w) => w + 1);
+          } else if (topic.startsWith('kk/fog/')) {
+            const f = m as { visibilityM: number; level: string; km: string; source: string };
+            setFog(f);
+            note(`FOG ${f.visibilityM} m · ${f.level} · ${f.km} · ${f.source === 'bedrock' ? 'Bedrock' : 'on-device'}`);
           } else if (topic.startsWith('kk/sos/')) {
             const s = m as SosMsg;
             setSos((l) => [s, ...l.filter((x) => x.vid !== s.vid)].slice(0, 6));
@@ -180,6 +185,7 @@ export default function ControlPage() {
         <span className="pill"><b style={{ color: 'var(--fg)' }}>{count}</b> vehicles live</span>
         <span className="pill" style={{ color: 'var(--hazard)' }}><b>{hazards.length}</b> hazards</span>
         <span className="pill" style={{ color: 'var(--clear)' }}><b>{warnings}</b> warnings sent</span>
+        <span className="pill" style={{ color: 'var(--peach)' }}>fog <b>{fog ? `${fog.visibilityM} m` : '40 m'}</b>{fog ? ` · ${fog.km}` : ' · default'}</span>
         <span className="mono" style={{ fontSize: 12, color: live ? 'var(--clear)' : 'var(--caution)', display: 'flex', gap: 6, alignItems: 'center' }}><span className={`dot ${live ? 'pulse' : ''}`} style={{ background: live ? 'var(--clear)' : 'var(--caution)' }} />{live ? 'LIVE' : status.toUpperCase()}</span>
       </header>
       <div style={{ flex: 1, display: 'flex', flexWrap: 'wrap', minHeight: 0 }}>

@@ -9,6 +9,8 @@ import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as sns from 'aws-cdk-lib/aws-sns';
+import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
 import { HttpApi, HttpMethod, CorsHttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
@@ -80,6 +82,18 @@ export class KohraKavachStack extends Stack {
     const ingestFn = new NodejsFunction(this, 'IngestFn', { ...common, entry: path.join(root, 'services/src/ingest.ts'), handler: 'handler' });
     const hazardFn = new NodejsFunction(this, 'HazardFn', { ...common, entry: path.join(root, 'services/src/hazard.ts'), handler: 'handler', memorySize: 1024 });
     const apiFn = new NodejsFunction(this, 'ApiFn', { ...common, entry: path.join(root, 'services/src/api.ts'), handler: 'handler' });
+    const aiFn = new NodejsFunction(this, 'AiFn', {
+      ...common, entry: path.join(root, 'services/src/ai.ts'), handler: 'handler', memorySize: 1024, timeout: Duration.seconds(29),
+      environment: { ...common.environment, MODEL_ID: process.env.KK_MODEL_ID ?? 'apac.amazon.nova-lite-v1:0' }
+    });
+    aiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources: ['*'] }));
+    aiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['polly:SynthesizeSpeech'], resources: ['*'] }));
+
+    // ---------- Crash SOS: an SNS topic that emails (or texts) whoever subscribes ----------
+    const sosTopic = new sns.Topic(this, 'SosTopic', { displayName: 'Kohra Kavach SOS' });
+    if (process.env.SOS_EMAIL) sosTopic.addSubscription(new subs.EmailSubscription(process.env.SOS_EMAIL));
+    const sosFn = new NodejsFunction(this, 'SosFn', { ...common, entry: path.join(root, 'services/src/sos.ts'), handler: 'handler', environment: { ...common.environment, SOS_TOPIC_ARN: sosTopic.topicArn } });
+    sosTopic.grantPublish(sosFn);
 
     vehicles.grantWriteData(ingestFn);
     vehicles.grantReadData(hazardFn);
@@ -103,6 +117,7 @@ export class KohraKavachStack extends Stack {
     };
     rule('TelemetryRule', "SELECT * FROM 'kk/telemetry/+'", ingestFn);
     rule('EventsRule', "SELECT * FROM 'kk/events/+'", hazardFn);
+    rule('SosRule', "SELECT * FROM 'kk/sos/+'", sosFn);
 
     // ---------- Guest access for browsers (no login screen) ----------
     const pool = new cognito.CfnIdentityPool(this, 'GuestPool', { allowUnauthenticatedIdentities: true, identityPoolName: 'kohra_kavach_guests' });
@@ -115,7 +130,7 @@ export class KohraKavachStack extends Stack {
     });
     const arn = (res: string) => `arn:${Aws.PARTITION}:iot:${Aws.REGION}:${Aws.ACCOUNT_ID}:${res}`;
     guestRole.addToPolicy(new iam.PolicyStatement({ actions: ['iot:Connect'], resources: [arn('client/kk-*')] }));
-    guestRole.addToPolicy(new iam.PolicyStatement({ actions: ['iot:Publish'], resources: [arn('topic/kk/telemetry/*'), arn('topic/kk/events/*')] }));
+    guestRole.addToPolicy(new iam.PolicyStatement({ actions: ['iot:Publish'], resources: [arn('topic/kk/telemetry/*'), arn('topic/kk/events/*'), arn('topic/kk/sos/*'), arn('topic/kk/fog/*')] }));
     guestRole.addToPolicy(new iam.PolicyStatement({ actions: ['iot:Subscribe'], resources: [arn('topicfilter/kk/*')] }));
     guestRole.addToPolicy(new iam.PolicyStatement({ actions: ['iot:Receive'], resources: [arn('topic/kk/*')] }));
     new cognito.CfnIdentityPoolRoleAttachment(this, 'GuestPoolRoles', { identityPoolId: pool.ref, roles: { unauthenticated: guestRole.roleArn } });
@@ -127,11 +142,14 @@ export class KohraKavachStack extends Stack {
     const apiInt = new HttpLambdaIntegration('ApiInt', apiFn);
     api.addRoutes({ path: '/state', methods: [HttpMethod.GET], integration: apiInt });
     api.addRoutes({ path: '/health', methods: [HttpMethod.GET], integration: apiInt });
+    const aiInt = new HttpLambdaIntegration('AiInt', aiFn);
+    for (const p of ['/fog', '/copilot', '/speak']) api.addRoutes({ path: p, methods: [HttpMethod.POST], integration: aiInt });
 
     // ---------- Outputs (copied into apps/web/public/config.json by sync-config) ----------
     new CfnOutput(this, 'Region', { value: Aws.REGION });
     new CfnOutput(this, 'IdentityPoolId', { value: pool.ref });
     new CfnOutput(this, 'IotEndpoint', { value: iotEndpoint });
     new CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint });
+    new CfnOutput(this, 'SosTopicArn', { value: sosTopic.topicArn });
   }
 }

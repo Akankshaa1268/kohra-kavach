@@ -5,7 +5,8 @@ echo  KOHRA KAVACH - local mode
 echo  [1/4] Stopping an older relay if one is running...
 for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":8787 " ^| findstr LISTENING') do taskkill /PID %%p /F >nul 2>&1
 echo  [2/4] Building the website (about 1 min)...
-call npm run build:web > local-log.txt 2>&1
+call npm install --no-fund --no-audit > local-log.txt 2>&1
+call npm run build:web >> local-log.txt 2>&1
 if errorlevel 1 (
   echo  Build failed - go back to Claude and type: build failed
   pause

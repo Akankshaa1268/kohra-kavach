@@ -42,6 +42,7 @@ const SEARCH_M = 1300;
 const MAX_OFFSET_M = 3000;
 
 const vehicles = new Map(); // vid -> VehicleState
+let fogReading = null;      // latest { visibilityM, ts } from a driver's fog photo
 const hazards = [];         // recent hazard summaries
 const clients = new Set();  // { ws, id, subs: string[] }
 
@@ -118,7 +119,8 @@ function hazard(ev) {
   const hi = dir === 1 ? h.chainageM : h.chainageM + SEARCH_M;
   const nearby = [...vehicles.values()].filter((v) => v.roadDir === `${road.id}#${dir}` && v.chainageM >= lo && v.chainageM <= hi);
   const affected = findAffected(h, nearby, started);
-  const alerts = affected.map((a) => buildAlert(h, a, VISIBILITY_M, started));
+  const vis = fogReading && started - fogReading.ts < 10 * 60000 ? fogReading.visibilityM : VISIBILITY_M;
+  const alerts = affected.map((a) => buildAlert(h, a, vis, started));
   for (const al of alerts) publishJson(`kk/alerts/${al.vid}`, al);
 
   const summary = {
@@ -142,6 +144,10 @@ function onPublish(topic, payload) {
   try { msg = JSON.parse(payload.toString()); } catch { return; }
   if (topic.startsWith('kk/telemetry/')) ingest(msg);
   else if (topic.startsWith('kk/events/')) hazard(msg);
+  else if (topic.startsWith('kk/fog/') && typeof msg.visibilityM === 'number') {
+    fogReading = { visibilityM: msg.visibilityM, ts: msg.ts ?? Date.now() };
+    log(`~ fog reading ${msg.visibilityM} m (${msg.level}, ${msg.source}) at ${msg.km}`);
+  }
 }
 
 // ---------- HTTP (/state, /health) + WebSocket upgrade ----------

@@ -229,7 +229,7 @@ const FACTS = [
   { big: '13', text: 'killed in one fog pileup, Mathura, 16 Dec 2025', tone: 'hazard' },
   { big: '< 1 s', text: 'from hard brake to warning', tone: 'clear' }
 ];
-const AWS = [['IoT Core', 'live pipe', 'clear'], ['Lambda', 'the brain', 'caution'], ['DynamoDB', 'live state', 'fog'], ['Cognito', 'guest access', 'fog'], ['Bedrock', 'fog vision', 'peach'], ['Strands Agents', 'voice co-pilot', 'peach'], ['Polly', 'speaks', 'clear'], ['Transcribe', 'listens', 'clear'], ['Location Service', 'maps, hospitals', 'caution'], ['SNS', 'crash SOS', 'hazard'], ['Amplify', 'hosting', 'fog'], ['CDK', 'infrastructure', 'fog']];
+const AWS = [['IoT Core', 'live pipe', 'clear'], ['Lambda', 'the brain', 'caution'], ['DynamoDB', 'live state', 'fog'], ['Cognito', 'guest access', 'fog'], ['Bedrock', 'fog vision and co-pilot', 'peach'], ['Polly', 'speaks', 'clear'], ['Transcribe', 'listens', 'clear'], ['Location Service', 'maps, hospitals', 'caution'], ['SNS', 'crash SOS', 'hazard'], ['Amplify', 'hosting', 'fog'], ['CDK', 'infrastructure', 'fog']];
 const HOW = [
   { offset: 36, title: 'A vehicle brakes hard', text: 'The phone feels it and tells AWS IoT Core instantly.', bg: '#ff4a3d', fg: '#ffffff', tag: 'MOTION SENSOR · GPS', n: '01' },
   { offset: 0, title: 'AWS finds who’s behind', text: 'Same road, same direction, inside each vehicle’s range.', bg: '#ffb547', fg: '#1a1206', tag: 'IOT CORE · LAMBDA', n: '02' },

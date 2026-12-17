@@ -3,11 +3,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { YAMUNA, PROFILES, EMERGENCY, pointAtChainage, snapToRoad, kmLabel, safeSpeedKmh, isHardBrake, isCrashSpike, nearestHospital, type Alert, type VehicleType } from '@kk/core';
 import { connectIot, newId, type IotConnection } from '@/lib/iot';
-import { beep, speak, unlockAudio, vibrate } from '@/lib/alarm';
+import { beep, unlockAudio, vibrate } from '@/lib/alarm';
+import { loadConfig } from '@/lib/config';
+import { readFog, askCopilot, listen, say, type FogReading, type CopilotContext } from '@/lib/ai';
 
 type Mode = 'demo' | 'gps';
 type Lang = 'hi' | 'en';
-const VISIBILITY_M = 40; // Day 3: replaced by the AI fog reading
+const DEFAULT_VISIBILITY_M = 40; // until a fog reading arrives
 const ALERT_HOLD_MS = 12000;
 const SOS_COUNTDOWN_S = 10;
 const TICK_S = 0.25;
@@ -34,6 +36,11 @@ export default function DrivePage() {
   const [sent, setSent] = useState<string | null>(null);
   const [crash, setCrash] = useState<Crash | null>(null);
   const [stoppedSafely, setStoppedSafely] = useState(false);
+  const [visM, setVisM] = useState(DEFAULT_VISIBILITY_M);
+  const [fogInfo, setFogInfo] = useState<FogReading | null>(null);
+  const [fogBusy, setFogBusy] = useState(false);
+  const [chat, setChat] = useState<{ q: string; a: string; src: string } | null>(null);
+  const [listening, setListening] = useState(false);
   const [, setTick] = useState(0);
 
   const vid = useRef(newId('veh'));
@@ -195,12 +202,69 @@ export default function DrivePage() {
           }
           vibrate();
           beep(a.severity === 'CRITICAL' ? 3 : 2, a.severity === 'CRITICAL' ? 880 : 660);
-          speak(langRef.current === 'hi' ? a.messageHi : a.messageEn, langRef.current);
+          say(langRef.current === 'hi' ? a.messageHi : a.messageEn, langRef.current);
         } catch { /* ignore */ }
       });
     } catch (e) {
       setStatus(`error: ${(e as Error).message}`);
     }
+  }
+
+  async function onFogPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    setFogBusy(true);
+    try {
+      const r = await readFog(f);
+      setVisM(r.visibilityM);
+      setFogInfo(r);
+      const p = posRef.current;
+      conn.current?.publish('kk/fog/yamuna', { vid: vid.current, km: p ? kmLabel(p.chainageM) : '', chainageM: p?.chainageM ?? 0, lat: p?.lat, lon: p?.lon, visibilityM: r.visibilityM, level: r.level, source: r.source, ts: Date.now() });
+      const safeNow = safeSpeedKmh(r.visibilityM, vtypeRef.current);
+      say(langRef.current === 'hi'
+        ? `दृश्यता लगभग ${r.visibilityM} मीटर। सुरक्षित गति ${safeNow} किलोमीटर प्रति घंटा।`
+        : `Visibility about ${r.visibilityM} metres. Safe speed ${safeNow} kilometres per hour.`, langRef.current);
+    } finally {
+      setFogBusy(false);
+    }
+  }
+
+  async function copilotContext(): Promise<CopilotContext> {
+    const p = posRef.current;
+    const ch = p?.chainageM ?? 0;
+    let hazardAhead: CopilotContext['hazardAhead'] = null;
+    try {
+      const cfg = await loadConfig();
+      const st = await fetch(`${cfg.apiUrl}/state`).then((r) => r.json()) as { hazards?: { chainageM: number; dir: number; kind: string; sourceVid?: string }[] };
+      const ahead = (st.hazards ?? [])
+        .filter((h) => h.dir === 1 && h.sourceVid !== vid.current)
+        .map((h) => ({ d: Math.round(h.chainageM - ch), kind: h.kind }))
+        .filter((h) => h.d > 0 && h.d < 3000)
+        .sort((a, b) => a.d - b.d)[0];
+      if (ahead) hazardAhead = { distanceM: Math.round(ahead.d / 10) * 10, kind: ahead.kind };
+    } catch { /* no state, answer without it */ }
+    const near = nearestHospital(p?.lat ?? 27.4, p?.lon ?? 77.8);
+    return {
+      km: p ? kmLabel(ch) : 'unknown', speedKmh: Math.round(p?.speedKmh ?? 0), visibilityM: visM, safeKmh: safeSpeedKmh(visM, vtypeRef.current),
+      hazardAhead, hospital: { name: near.hospital.name, city: near.hospital.city, distanceKm: near.distanceKm }
+    };
+  }
+
+  async function ask(q: string) {
+    unlockAudio();
+    setChat({ q, a: '…', src: '' });
+    const r = await askCopilot(q, langRef.current, await copilotContext());
+    setChat({ q, a: r.answer, src: r.source === 'bedrock' ? 'Bedrock' : 'on-device' });
+    say(r.answer, langRef.current);
+  }
+
+  function onMic() {
+    unlockAudio();
+    if (listening) return;
+    const stop = listen(langRef.current, (t) => { void ask(t); }, () => setListening(false));
+    if (!stop) { setChat({ q: '🎙', a: lang === 'hi' ? 'यह ब्राउज़र आवाज़ नहीं सुन सकता। नीचे का सवाल चुनिए।' : 'This browser cannot listen. Tap a question instead.', src: '' }); return; }
+    setListening(true);
   }
 
   function driveOn() {
@@ -236,7 +300,7 @@ export default function DrivePage() {
     sendEvent('crash'); // warn the traffic behind straight away
     vibrate([800, 200, 800, 200, 800]);
     beep(4, 990);
-    speak(langRef.current === 'hi'
+    say(langRef.current === 'hi'
       ? `दुर्घटना का पता चला। क्या आप ठीक हैं? ${SOS_COUNTDOWN_S} सेकंड में मदद भेजी जाएगी।`
       : `Crash detected. Are you OK? Help will be sent in ${SOS_COUNTDOWN_S} seconds.`, langRef.current);
   }
@@ -253,14 +317,14 @@ export default function DrivePage() {
     const next = { ...c, sosSent: true };
     crashRef.current = next;
     setCrash(next);
-    speak(langRef.current === 'hi' ? 'मदद भेज दी गई है।' : 'Help is on the way.', langRef.current);
+    say(langRef.current === 'hi' ? 'मदद भेज दी गई है।' : 'Help is on the way.', langRef.current);
   }
 
   function imOk() {
     if (!crashRef.current) return;
     crashRef.current = null;
     setCrash(null);
-    speak(langRef.current === 'hi' ? 'ठीक है। सावधान रहिए।' : 'OK. Stay safe.', langRef.current);
+    say(langRef.current === 'hi' ? 'ठीक है। सावधान रहिए।' : 'OK. Stay safe.', langRef.current);
   }
 
   if (phase === 'setup') {
@@ -300,7 +364,7 @@ export default function DrivePage() {
 
   // ---------- Driving HUD ----------
   const speed = Math.round(pos?.speedKmh ?? 0);
-  const safe = safeSpeedKmh(VISIBILITY_M, vtype);
+  const safe = safeSpeedKmh(visM, vtype);
   const live = status === 'live';
   const elapsed = alert ? (Date.now() - alert.receivedAt) / 1000 : 0;
   void elapsed;
@@ -347,7 +411,11 @@ export default function DrivePage() {
       <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
         <div className="card" style={{ padding: '14px 16px' }}>
           <p className="mono" style={{ margin: 0, fontSize: 11, color: 'var(--dim)' }}>VISIBILITY</p>
-          <p style={{ margin: '6px 0 0', fontSize: 30, fontWeight: 600 }}>{VISIBILITY_M}<span style={{ fontSize: 15, color: 'var(--dim)' }}> m</span></p>
+          <p style={{ margin: '6px 0 0', fontSize: 30, fontWeight: 600 }}>{visM}<span style={{ fontSize: 15, color: 'var(--dim)' }}> m</span></p>
+          <label className="mono" style={{ display: 'inline-block', marginTop: 6, fontSize: 11, color: 'var(--peach)', cursor: 'pointer' }}>
+            {fogBusy ? 'reading fog…' : fogInfo ? `${fogInfo.source === 'bedrock' ? 'AI · Bedrock' : 'on-device'} · ${fogInfo.level}` : 'Read fog from photo'}
+            <input type="file" accept="image/*" capture="environment" onChange={onFogPhoto} style={{ display: 'none' }} />
+          </label>
         </div>
         <div className="card" style={{ padding: '14px 16px' }}>
           <p className="mono" style={{ margin: 0, fontSize: 11, color: 'var(--dim)' }}>SAFE SPEED</p>
@@ -357,6 +425,23 @@ export default function DrivePage() {
       </div>
 
       {sent && <p className="pill" style={{ marginTop: 12, alignSelf: 'center', color: 'var(--clear)' }}>{sent}</p>}
+
+      <div className="card" style={{ marginTop: 12, padding: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button className="btn" onClick={onMic} aria-label="Ask the co-pilot by voice" style={{ minHeight: 40, padding: '0 14px', borderColor: listening ? 'var(--clear)' : undefined, color: listening ? 'var(--clear)' : undefined }}>
+            {listening ? '● listening' : '🎙 Ask'}
+          </button>
+          {(lang === 'hi' ? ['कितना कोहरा है आगे?', 'मेरी सुरक्षित स्पीड?', 'नज़दीकी अस्पताल?'] : ['How foggy is it?', 'My safe speed?', 'Nearest hospital?']).map((q) => (
+            <button key={q} className="pill" onClick={() => ask(q)} style={{ fontFamily: "'Noto Sans Devanagari', var(--mono)", fontSize: 12 }}>{q}</button>
+          ))}
+        </div>
+        {chat && (
+          <div style={{ marginTop: 10, fontFamily: "'Noto Sans Devanagari', var(--sans)", fontSize: 14, lineHeight: 1.45 }}>
+            <p style={{ margin: 0, color: 'var(--mute)' }}>“{chat.q}”</p>
+            <p style={{ margin: '4px 0 0', color: 'var(--fg)' }}>{chat.a} <span className="mono" style={{ fontSize: 10, color: 'var(--dim)' }}>{chat.src}</span></p>
+          </div>
+        )}
+      </div>
 
       <div style={{ marginTop: 'auto', paddingTop: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
         {mode === 'demo' && (
