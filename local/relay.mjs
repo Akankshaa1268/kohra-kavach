@@ -8,12 +8,35 @@
  * Run: npm run local
  */
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import { WebSocketServer } from 'ws';
 import mqttPacket from 'mqtt-packet';
 import { ROADS, YAMUNA, snapToRoad, directionOf, findAffected, buildAlert, kmLabel } from '../packages/core/src/index.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
+const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/web/out');
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.txt': 'text/plain', '.mp3': 'audio/mpeg', '.webmanifest': 'application/manifest+json' };
+
+/** Serves the built website (apps/web/out) so the page, the relay and /state share one address. */
+function serveSite(urlPath, res) {
+  let rel = decodeURIComponent(urlPath);
+  if (rel.endsWith('/')) rel += 'index.html';
+  let file = path.join(SITE, rel);
+  if (!file.startsWith(SITE)) { res.statusCode = 403; return res.end(); }
+  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+  if (!fs.existsSync(file) && fs.existsSync(file + '.html')) file += '.html';
+  if (!fs.existsSync(file)) {
+    res.statusCode = fs.existsSync(SITE) ? 404 : 503;
+    res.setHeader('content-type', 'text/plain');
+    return res.end(fs.existsSync(SITE) ? 'Not found' : 'Website not built yet: run npm run build:web');
+  }
+  res.setHeader('content-type', MIME[path.extname(file)] ?? 'application/octet-stream');
+  if (rel.endsWith('config.json')) res.setHeader('cache-control', 'no-store');
+  fs.createReadStream(file).pipe(res);
+}
 const VISIBILITY_M = Number(process.env.VISIBILITY_M ?? 40);
 const SEARCH_M = 1300;
 const MAX_OFFSET_M = 3000;
@@ -124,10 +147,11 @@ function onPublish(topic, payload) {
 // ---------- HTTP (/state, /health) + WebSocket upgrade ----------
 const server = http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
+  const urlPath = (req.url ?? '/').split('?')[0];
+  if (urlPath !== '/health' && urlPath !== '/state') return serveSite(urlPath, res);
   res.setHeader('content-type', 'application/json');
-  const path = (req.url ?? '/').split('?')[0];
-  if (path.endsWith('/health')) return res.end(JSON.stringify({ ok: true, mode: 'local', ts: Date.now() }));
-  if (path.endsWith('/state')) {
+  if (urlPath.endsWith('/health')) return res.end(JSON.stringify({ ok: true, mode: 'local', ts: Date.now() }));
+  if (urlPath.endsWith('/state')) {
     const now = Date.now();
     return res.end(JSON.stringify({
       vehicles: [...vehicles.values()].filter((v) => now - v.ts < 30000),
@@ -135,8 +159,6 @@ const server = http.createServer((req, res) => {
       ts: now
     }));
   }
-  res.statusCode = 404;
-  res.end(JSON.stringify({ error: 'not found' }));
 });
 
 const wss = new WebSocketServer({ server });
@@ -186,7 +208,8 @@ server.listen(PORT, '0.0.0.0', () => {
   const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
   console.log('');
   console.log('  KOHRA KAVACH - local mode (stands in for AWS IoT Core + Lambdas)');
-  console.log(`  relay:  ws://localhost:${PORT}/mqtt   state: http://localhost:${PORT}/state`);
-  for (const ip of ips) console.log(`  same Wi-Fi: http://${ip}:3000  (relay ws://${ip}:${PORT}/mqtt)`);
+  console.log(`  Control room:  http://localhost:${PORT}/control/`);
+  console.log(`  Driver:        http://localhost:${PORT}/drive/`);
+  for (const ip of ips) console.log(`  Phones on the same Wi-Fi: http://${ip}:${PORT}/drive/`);
   console.log('  Keep this window open.\n');
 });

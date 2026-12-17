@@ -81,8 +81,10 @@ export default function ControlPage() {
         const hf = hazardsRef.current.map((h) => ({ type: 'Feature' as const, properties: {}, geometry: { type: 'Point' as const, coordinates: [h.hazard.lon, h.hazard.lat] } }));
         (map.getSource('hazards') as import('maplibre-gl').GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features: hf });
         phase = (phase + 1) % 6;
-        map.setPaintProperty('hazard-ring', 'circle-radius', 12 + phase * 6);
-        map.setPaintProperty('hazard-ring', 'circle-stroke-opacity', 1 - phase / 6);
+        if (map.getLayer('hazard-ring')) {
+          map.setPaintProperty('hazard-ring', 'circle-radius', 12 + phase * 6);
+          map.setPaintProperty('hazard-ring', 'circle-stroke-opacity', 1 - phase / 6);
+        }
       }, 500);
 
       // First load from the API, then live over MQTT.
