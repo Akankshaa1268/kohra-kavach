@@ -88,9 +88,9 @@ type Intent = 'hospital' | 'speed' | 'hazard' | 'fog' | 'summary';
 function intentOf(q: string): Intent {
   const s = q.toLowerCase();
   if (/hospital|doctor|ambulance|अस्पताल|हॉस्पिटल|डॉक्टर|एम्बुलेंस|एंबुलेंस|मदद/.test(s)) return 'hospital';
+  if (/fog|visib|see|कोहरा|धुंध|दिख/.test(s)) return 'fog';
   if (/speed|fast|slow|स्पीड|गति|रफ़्तार|रफ्तार|तेज़|तेज/.test(s)) return 'speed';
   if (/ahead|accident|crash|jam|traffic|stopped|आगे|हादसा|दुर्घटना|जाम|रुक|ट्रैफ़िक|ट्रैफिक|खतरा|ख़तरा/.test(s)) return 'hazard';
-  if (/fog|visib|see|कोहरा|धुंध|दिख/.test(s)) return 'fog';
   return 'summary';
 }
 
@@ -116,7 +116,7 @@ export function answerOnDevice(q: string, lang: Lang, c: CopilotContext): string
   if (i === 'hospital') return hosp;
   if (i === 'speed') return speed;
   if (i === 'hazard') return hazard;
-  if (i === 'fog') return `${fog} ${speed}`;
+  if (i === 'fog') return `${fog} ${speed}${c.hazardAhead ? ' ' + hazard : ''}`;
   return `${fog} ${hazard}`;
 }
 
