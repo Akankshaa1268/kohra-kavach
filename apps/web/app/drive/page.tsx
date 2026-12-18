@@ -455,6 +455,8 @@ export default function DrivePage() {
     : stoppedSafely ? (hi ? 'आप सुरक्षित रुक गए। पीछे वालों को बता दिया।' : 'You stopped safely. Vehicles behind you are warned.')
     : visM < 500 ? (hi ? `आगे कोहरा है। ${safe} से ज़्यादा न चलाइए।` : `Fog ahead. Keep under ${safe} km/h.`)
     : (hi ? 'रास्ता साफ़ है। सावधान रहिए।' : 'Road is clear. Stay alert.');
+  const bigNum = alert && !stoppedSafely ? remaining : speed;
+  const bigSize = String(bigNum).length >= 4 ? 54 : String(bigNum).length === 3 ? 64 : 76;
   const questions = hi ? ['कितना कोहरा है आगे?', 'मेरी सुरक्षित स्पीड?', 'नज़दीकी अस्पताल?'] : ['How foggy is it?', 'My safe speed?', 'Nearest hospital?'];
 
   return (
@@ -476,8 +478,8 @@ export default function DrivePage() {
         <div style={{ position: 'relative', margin: '12px auto 0', width: 200, height: 200 }}>
           <Ticks size={200} frac={frac} on={tickOn} off={tickOff} />
           <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-            <span className="num" style={{ fontSize: 76, lineHeight: 0.9 }}>{alert && !stoppedSafely ? remaining : speed}</span>
-            <span style={{ marginTop: 6, fontSize: 14, fontWeight: 600, opacity: 0.7 }}>{alert && !stoppedSafely ? 'metres to the hazard' : 'km/h'}</span>
+            <span className="num" style={{ fontSize: bigSize, lineHeight: 0.9 }}>{bigNum}</span>
+            <span style={{ marginTop: 10, fontSize: 14, fontWeight: 600, opacity: 0.7 }}>{alert && !stoppedSafely ? 'metres to the hazard' : 'km/h'}</span>
           </div>
         </div>
 
