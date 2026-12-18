@@ -105,7 +105,6 @@ export const YAMUNA: Road = buildRoad('yamuna', 'Yamuna Expressway', [
   [27.2, 78.09]
 ]);
 
-export const ROADS: Record<string, Road> = { yamuna: YAMUNA };
 
 /** Kilometre marker shown to people ("km 126.8"). */
 export const kmLabel = (chainageM: number) => `km ${(chainageM / 1000).toFixed(1)}`;

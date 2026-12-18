@@ -20,3 +20,8 @@ reword.sed
 setup.bat
 step2.bat
 untrack.txt
+aws-whoami.bat
+aws-whoami.txt
+
+local/tomtom-key.txt
+patch_relay.py

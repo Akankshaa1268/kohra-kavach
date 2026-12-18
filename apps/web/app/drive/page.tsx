@@ -1,34 +1,36 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { YAMUNA, PROFILES, EMERGENCY, pointAtChainage, snapToRoad, kmLabel, safeSpeedKmh, isHardBrake, isCrashSpike, nearestHospital, type Alert, type VehicleType } from '@kk/core';
+import { CORRIDORS, PROFILES, EMERGENCY, corridorOf, nearestCorridor, pointAtChainage, snapToRoad, directionOf, kmLabel, safeSpeedKmh, isHardBrake, isCrashSpike, nearestHospital, type Alert, type Corridor, type VehicleType } from '@kk/core';
 import { connectIot, newId, type IotConnection } from '@/lib/iot';
 import { beep, unlockAudio, vibrate } from '@/lib/alarm';
 import { loadConfig } from '@/lib/config';
 import { readFog, askCopilot, listen, say, type FogReading, type CopilotContext } from '@/lib/ai';
+import { fogAt, fogWords } from '@/lib/live';
+import { ICONS, Logo, Ticks, Wordmark } from '@/lib/ui';
 
 type Mode = 'demo' | 'gps';
 type Lang = 'hi' | 'en';
-const DEFAULT_VISIBILITY_M = 40; // until a fog reading arrives
+const DEMO_VISIBILITY_M = 40;
 const ALERT_HOLD_MS = 12000;
 const SOS_COUNTDOWN_S = 10;
 const TICK_S = 0.25;
-const ICONS: Record<VehicleType, string> = {
-  bike: 'M5.5 17.5a3 3 0 1 0 0-.01M18.5 17.5a3 3 0 1 0 0-.01M5.5 17.5 9 10h5l4.5 7.5M9 10l-1.5-3H5M14 10l1.5-3H18',
-  car: 'M3 16v-3l2-5h14l2 5v3zM6.5 16.5a1.5 1.5 0 1 0 0-.01M17.5 16.5a1.5 1.5 0 1 0 0-.01M3 13h18',
-  bus: 'M5 4h14v13H5zM5 11h14M8 20v-3M16 20v-3M8 14h.01M16 14h.01',
-  truck: 'M2 6h11v10H2zM13 9h5l3 3.5V16h-8M6 18.5a1.5 1.5 0 1 0 0-.01M17 18.5a1.5 1.5 0 1 0 0-.01'
-};
+const NEAR_M = 5000;
 
-interface Pos { lat: number; lon: number; heading: number; speedKmh: number; chainageM: number }
+interface Pos { lat: number; lon: number; heading: number; speedKmh: number; chainageM: number; dir: 1 | -1 }
 interface LiveAlert extends Alert { receivedAt: number; chAt: number }
 interface Crash { at: number; sosSent: boolean; cancelled: boolean; hospital: string; distanceKm: number }
+interface Locate { state: 'idle' | 'busy' | 'done' | 'error'; text: string }
+
+const range = (m: number) => (m >= 1000 ? `${m / 1000} km` : `${m} m`);
 
 export default function DrivePage() {
   const [phase, setPhase] = useState<'setup' | 'drive'>('setup');
   const [vtype, setVtype] = useState<VehicleType>('car');
   const [mode, setMode] = useState<Mode>('demo');
   const [lang, setLang] = useState<Lang>('hi');
+  const [roadId, setRoadId] = useState('yamuna');
+  const [locate, setLocate] = useState<Locate>({ state: 'idle', text: '' });
   const [status, setStatus] = useState('idle');
   const [pos, setPos] = useState<Pos | null>(null);
   const [demoSpeed, setDemoSpeed] = useState(60);
@@ -36,16 +38,19 @@ export default function DrivePage() {
   const [sent, setSent] = useState<string | null>(null);
   const [crash, setCrash] = useState<Crash | null>(null);
   const [stoppedSafely, setStoppedSafely] = useState(false);
-  const [visM, setVisM] = useState(DEFAULT_VISIBILITY_M);
+  const [visM, setVisM] = useState(DEMO_VISIBILITY_M);
+  const [fogSrc, setFogSrc] = useState('Demo fog');
   const [fogInfo, setFogInfo] = useState<FogReading | null>(null);
   const [fogBusy, setFogBusy] = useState(false);
   const [chat, setChat] = useState<{ q: string; a: string; src: string } | null>(null);
   const [listening, setListening] = useState(false);
   const [, setTick] = useState(0);
 
+  const corridor = corridorOf(roadId);
   const vid = useRef(newId('veh'));
   const conn = useRef<IotConnection | null>(null);
   const posRef = useRef<Pos | null>(null);
+  const corridorRef = useRef<Corridor>(corridor);
   const demoCh = useRef(122600);
   const demoSpeedRef = useRef(60);
   const speedRef = useRef(60);
@@ -56,14 +61,18 @@ export default function DrivePage() {
   const crashRef = useRef<Crash | null>(null);
   const ticks = useRef(0);
   const lastBrakeAt = useRef(0);
+  const photoAt = useRef(0);
   const speedHist = useRef<{ t: number; v: number }[]>([]);
   const vtypeRef = useRef(vtype);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const langRef = useRef(lang);
   vtypeRef.current = vtype;
   langRef.current = lang;
   demoSpeedRef.current = demoSpeed;
   alertRef.current = alert;
   crashRef.current = crash;
+  corridorRef.current = corridor;
 
   const setPosition = (p: Pos) => { posRef.current = p; setPos(p); };
 
@@ -73,8 +82,8 @@ export default function DrivePage() {
     const now = Date.now();
     if (kind !== 'crash' && now - lastBrakeAt.current < 8000) return;
     lastBrakeAt.current = now;
-    conn.current.publish(`kk/events/${vid.current}`, { vid: vid.current, type: vtypeRef.current, kind, lat: p.lat, lon: p.lon, speedKmh: p.speedKmh, heading: p.heading, road: 'yamuna', ts: now });
-    setSent(kind === 'crash' ? 'Crash reported · vehicles behind you are being warned' : kind === 'stop' ? 'You stopped · warning vehicles behind you' : 'Hard brake sent · warning vehicles behind you');
+    conn.current.publish(`kk/events/${vid.current}`, { vid: vid.current, type: vtypeRef.current, kind, lat: p.lat, lon: p.lon, speedKmh: p.speedKmh, heading: p.heading, road: corridorRef.current.id, ts: now, sim: modeRef.current === 'demo' || undefined });
+    setSent(kind === 'crash' ? 'Crash reported · warning vehicles behind you' : kind === 'stop' ? 'You stopped · warning vehicles behind you' : 'Hard brake sent · warning vehicles behind you');
     setTimeout(() => setSent(null), 4000);
   }, []);
 
@@ -94,8 +103,8 @@ export default function DrivePage() {
         }
         speedRef.current = v;
         demoCh.current += (v / 3.6) * TICK_S;
-        const pt = pointAtChainage(YAMUNA, demoCh.current);
-        setPosition({ lat: pt.lat, lon: pt.lon, heading: pt.bearing, speedKmh: v, chainageM: demoCh.current });
+        const pt = pointAtChainage(corridorRef.current.road, demoCh.current);
+        setPosition({ lat: pt.lat, lon: pt.lon, heading: pt.bearing, speedKmh: v, chainageM: demoCh.current, dir: 1 });
         // Stopped because of a warning: we are now the hazard for whoever is behind us.
         if (v === 0 && autoTarget.current === 0 && !stopReported.current) {
           stopReported.current = true;
@@ -107,7 +116,7 @@ export default function DrivePage() {
       if (ticks.current % 4 === 0) {
         const p = posRef.current;
         if (p && conn.current) {
-          conn.current.publish(`kk/telemetry/${vid.current}`, { vid: vid.current, type: vtypeRef.current, lat: p.lat, lon: p.lon, speedKmh: Math.round(p.speedKmh), heading: p.heading, road: 'yamuna', ts: now });
+          conn.current.publish(`kk/telemetry/${vid.current}`, { vid: vid.current, type: vtypeRef.current, lat: p.lat, lon: p.lon, speedKmh: Math.round(p.speedKmh), heading: p.heading, road: corridorRef.current.id, ts: now, sim: mode === 'demo' || undefined });
         }
         setAlert((a) => (a && !stopReported.current && now - a.receivedAt > ALERT_HOLD_MS ? null : a));
       }
@@ -135,13 +144,18 @@ export default function DrivePage() {
     return () => clearInterval(id);
   }, [alert]);
 
-  // Real GPS mode.
+  // Real GPS mode: follow the phone, and switch to whichever covered expressway it is on.
   useEffect(() => {
     if (phase !== 'drive' || mode !== 'gps' || !navigator.geolocation) return;
     const w = navigator.geolocation.watchPosition((g) => {
+      const { latitude: lat, longitude: lon } = g.coords;
+      const near = nearestCorridor(lat, lon);
+      if (near.offsetM < NEAR_M && near.corridor.id !== corridorRef.current.id) { corridorRef.current = near.corridor; setRoadId(near.corridor.id); }
+      const road = corridorRef.current.road;
       const speedKmh = (g.coords.speed ?? 0) * 3.6;
-      const snap = snapToRoad(YAMUNA, g.coords.latitude, g.coords.longitude);
-      setPosition({ lat: g.coords.latitude, lon: g.coords.longitude, heading: g.coords.heading ?? snap.bearing, speedKmh, chainageM: snap.chainageM });
+      const snap = snapToRoad(road, lat, lon);
+      const heading = g.coords.heading ?? snap.bearing;
+      setPosition({ lat, lon, heading, speedKmh, chainageM: snap.chainageM, dir: directionOf(snap.bearing, g.coords.heading) });
       const now = Date.now();
       speedHist.current = [...speedHist.current.filter((s) => now - s.t < 2500), { t: now, v: speedKmh }];
       const drop = Math.max(...speedHist.current.map((s) => s.v)) - speedKmh;
@@ -149,6 +163,22 @@ export default function DrivePage() {
     }, () => setStatus('location denied'), { enableHighAccuracy: true, maximumAge: 0 });
     return () => navigator.geolocation.clearWatch(w);
   }, [phase, mode, sendEvent]);
+
+  // Real GPS mode: live visibility where the phone is, every 10 minutes (a fog photo wins for 10 minutes).
+  useEffect(() => {
+    if (phase !== 'drive' || mode !== 'gps') return;
+    const read = async () => {
+      const p = posRef.current;
+      if (!p || Date.now() - photoAt.current < 10 * 60000) return;
+      try {
+        const v = await fogAt(p.lat, p.lon);
+        if (v != null) { setVisM(Math.min(v, 2000)); setFogSrc(`Open-Meteo · ${fogWords(v)}`); }
+      } catch { /* offline: keep the last value */ }
+    };
+    const first = setTimeout(read, 3000);
+    const id = setInterval(read, 10 * 60000);
+    return () => { clearTimeout(first); clearInterval(id); };
+  }, [phase, mode]);
 
   // Motion sensor: sustained deceleration of 3.5 m/s² or more for half a second = hard brake.
   useEffect(() => {
@@ -169,22 +199,40 @@ export default function DrivePage() {
 
   useEffect(() => () => conn.current?.close(), []);
 
+  function locateMe() {
+    if (!navigator.geolocation) { setLocate({ state: 'error', text: 'This browser cannot share location.' }); return; }
+    setLocate({ state: 'busy', text: 'Finding you…' });
+    navigator.geolocation.getCurrentPosition((g) => {
+      const n = nearestCorridor(g.coords.latitude, g.coords.longitude);
+      setRoadId(n.corridor.id);
+      const km = Math.round(n.offsetM / 100) / 10;
+      setLocate({ state: 'done', text: n.offsetM < NEAR_M ? `You are on the ${n.corridor.name}, near ${kmLabel(n.chainageM)}.` : `Nearest covered road: ${n.corridor.name}, ${km} km away.` });
+      if (n.offsetM < NEAR_M) setMode('gps');
+    }, () => setLocate({ state: 'error', text: 'Location was blocked. Pick your expressway instead.' }), { enableHighAccuracy: true, timeout: 12000 });
+  }
+
   async function start() {
     unlockAudio();
     try { await (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> }).requestPermission?.(); } catch { /* not iOS */ }
     try { await (navigator as Navigator & { wakeLock?: { request: (t: string) => Promise<unknown> } }).wakeLock?.request('screen'); } catch { /* optional */ }
     setPhase('drive');
     setStatus('connecting');
+    const c = corridorRef.current;
     if (mode === 'demo') {
+      demoCh.current = (c.demoKm - 1.4) * 1000;
       speedRef.current = demoSpeed;
-      const pt = pointAtChainage(YAMUNA, demoCh.current);
-      setPosition({ lat: pt.lat, lon: pt.lon, heading: pt.bearing, speedKmh: demoSpeed, chainageM: demoCh.current });
+      setVisM(DEMO_VISIBILITY_M);
+      setFogSrc('Demo fog');
+      const pt = pointAtChainage(c.road, demoCh.current);
+      setPosition({ lat: pt.lat, lon: pt.lon, heading: pt.bearing, speedKmh: demoSpeed, chainageM: demoCh.current, dir: 1 });
+    } else {
+      setFogSrc('Reading live fog…');
     }
     try {
-      const c = await connectIot(vid.current, setStatus);
-      conn.current = c;
-      c.client.subscribe(`kk/alerts/${vid.current}`, { qos: 1 });
-      c.client.on('message', (_t, buf) => {
+      const cn = await connectIot(vid.current, setStatus);
+      conn.current = cn;
+      cn.client.subscribe(`kk/alerts/${vid.current}`, { qos: 1 });
+      cn.client.on('message', (_t, buf) => {
         try {
           const a = JSON.parse(buf.toString()) as Alert;
           if (crashRef.current) return;
@@ -217,10 +265,12 @@ export default function DrivePage() {
     setFogBusy(true);
     try {
       const r = await readFog(f);
+      photoAt.current = Date.now();
       setVisM(r.visibilityM);
       setFogInfo(r);
+      setFogSrc(`${r.source === 'bedrock' ? 'AI fog vision' : 'On-device'} · ${r.level}`);
       const p = posRef.current;
-      conn.current?.publish('kk/fog/yamuna', { vid: vid.current, km: p ? kmLabel(p.chainageM) : '', chainageM: p?.chainageM ?? 0, lat: p?.lat, lon: p?.lon, visibilityM: r.visibilityM, level: r.level, source: r.source, ts: Date.now() });
+      conn.current?.publish(`kk/fog/${corridorRef.current.id}`, { vid: vid.current, road: corridorRef.current.id, km: p ? kmLabel(p.chainageM) : '', chainageM: p?.chainageM ?? 0, lat: p?.lat, lon: p?.lon, visibilityM: r.visibilityM, level: r.level, source: r.source, ts: Date.now() });
       const safeNow = safeSpeedKmh(r.visibilityM, vtypeRef.current);
       say(langRef.current === 'hi'
         ? `दृश्यता लगभग ${r.visibilityM} मीटर। सुरक्षित गति ${safeNow} किलोमीटर प्रति घंटा।`
@@ -233,18 +283,19 @@ export default function DrivePage() {
   async function copilotContext(): Promise<CopilotContext> {
     const p = posRef.current;
     const ch = p?.chainageM ?? 0;
+    const dir = p?.dir ?? 1;
     let hazardAhead: CopilotContext['hazardAhead'] = null;
     try {
       const cfg = await loadConfig();
-      const st = await fetch(`${cfg.apiUrl}/state`).then((r) => r.json()) as { hazards?: { chainageM: number; dir: number; kind: string; sourceVid?: string }[] };
+      const st = await fetch(`${cfg.apiUrl}/state`).then((r) => r.json()) as { hazards?: { road?: string; chainageM: number; dir: number; kind: string; sourceVid?: string }[] };
       const ahead = (st.hazards ?? [])
-        .filter((h) => h.dir === 1 && h.sourceVid !== vid.current)
-        .map((h) => ({ d: Math.round(h.chainageM - ch), kind: h.kind }))
+        .filter((h) => (h.road ?? 'yamuna') === corridorRef.current.id && h.dir === dir && h.sourceVid !== vid.current)
+        .map((h) => ({ d: Math.round((h.chainageM - ch) * dir), kind: h.kind }))
         .filter((h) => h.d > 0 && h.d < 3000)
         .sort((a, b) => a.d - b.d)[0];
       if (ahead) hazardAhead = { distanceM: Math.round(ahead.d / 10) * 10, kind: ahead.kind };
     } catch { /* no state, answer without it */ }
-    const near = nearestHospital(p?.lat ?? 27.4, p?.lon ?? 77.8);
+    const near = nearestHospital(p?.lat ?? corridorRef.current.towns[0].lat, p?.lon ?? corridorRef.current.towns[0].lon);
     return {
       km: p ? kmLabel(ch) : 'unknown', speedKmh: Math.round(p?.speedKmh ?? 0), visibilityM: visM, safeKmh: safeSpeedKmh(visM, vtypeRef.current),
       hazardAhead, hospital: { name: near.hospital.name, city: near.hospital.city, distanceKm: near.distanceKm }
@@ -263,7 +314,7 @@ export default function DrivePage() {
     unlockAudio();
     if (listening) return;
     const stop = listen(langRef.current, (t) => { void ask(t); }, () => setListening(false));
-    if (!stop) { setChat({ q: '🎙', a: lang === 'hi' ? 'यह ब्राउज़र आवाज़ नहीं सुन सकता। नीचे का सवाल चुनिए।' : 'This browser cannot listen. Tap a question instead.', src: '' }); return; }
+    if (!stop) { setChat({ q: '', a: lang === 'hi' ? 'यह ब्राउज़र आवाज़ नहीं सुन सकता। नीचे का सवाल चुनिए।' : 'This browser cannot listen. Tap a question instead.', src: '' }); return; }
     setListening(true);
   }
 
@@ -311,7 +362,7 @@ export default function DrivePage() {
     if (!c || c.sosSent || !p || !conn.current) return;
     const near = nearestHospital(p.lat, p.lon);
     conn.current.publish(`kk/sos/${vid.current}`, {
-      vid: vid.current, type: vtypeRef.current, km: kmLabel(p.chainageM), lat: p.lat, lon: p.lon, ts: Date.now(),
+      vid: vid.current, type: vtypeRef.current, road: corridorRef.current.id, roadName: corridorRef.current.name, km: kmLabel(p.chainageM), lat: p.lat, lon: p.lon, ts: Date.now(),
       hospital: { name: near.hospital.name, city: near.hospital.city, distanceKm: near.distanceKm }
     });
     const next = { ...c, sosSent: true };
@@ -327,37 +378,57 @@ export default function DrivePage() {
     say(langRef.current === 'hi' ? 'ठीक है। सावधान रहिए।' : 'OK. Stay safe.', langRef.current);
   }
 
+  const langBtn = (
+    <button onClick={() => setLang(lang === 'hi' ? 'en' : 'hi')} aria-label="Change voice language" className="hi" style={{ height: 36, padding: '0 14px', borderRadius: 999, border: '1px solid var(--line)', background: 'var(--card)', fontSize: 14, fontWeight: 600, color: 'var(--ink)' }}>{lang === 'hi' ? 'हिंदी' : 'English'}</button>
+  );
+
+  // ---------- Setup ----------
   if (phase === 'setup') {
     return (
-      <main style={{ minHeight: '100dvh', maxWidth: 480, margin: '0 auto', padding: '24px 20px', display: 'flex', flexDirection: 'column' }}>
+      <main className="in" style={{ minHeight: '100dvh', maxWidth: 480, margin: '0 auto', padding: '24px 20px 20px', display: 'flex', flexDirection: 'column' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Link href="/" style={{ fontWeight: 600, fontSize: 18 }}>Kohra <span className="serif" style={{ color: 'var(--peach)' }}>Kavach</span></Link>
-          <button className="pill" onClick={() => setLang(lang === 'hi' ? 'en' : 'hi')} aria-label="Change voice language">{lang === 'hi' ? 'हिंदी' : 'English'}</button>
+          <Link href="/" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Logo size={30} /><Wordmark size={18} /></Link>
+          {langBtn}
         </div>
-        <h1 style={{ margin: '28px 0 0', fontSize: 34, lineHeight: 1.02, letterSpacing: '-.04em' }}>What are you driving?</h1>
-        <p style={{ margin: '10px 0 0', color: 'var(--mute)', lineHeight: 1.45 }}>Heavier vehicles need more room to stop, so they get warned earlier.</p>
-        <div style={{ marginTop: 22, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 10 }}>
+        <h1 style={{ margin: '18px 0 0', fontSize: 40, lineHeight: 1.02, fontWeight: 600, letterSpacing: '-.04em' }}><span style={{ color: 'var(--soft)' }}>What are</span><br />you driving?</h1>
+        <p style={{ margin: '10px 0 0', fontSize: 15, lineHeight: 1.5, color: 'var(--mute)' }}>Heavier vehicles need more room to stop, so they are warned earlier.</p>
+        <div style={{ marginTop: 14, display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 10 }}>
           {(Object.keys(PROFILES) as VehicleType[]).map((t) => {
             const on = t === vtype;
             return (
-              <button key={t} onClick={() => setVtype(t)} aria-pressed={on} className="card" style={{ textAlign: 'left', padding: 14, minHeight: 112, display: 'flex', flexDirection: 'column', gap: 8, borderColor: on ? 'var(--caution)' : undefined, background: on ? 'rgba(255,181,71,.08)' : undefined }}>
-                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke={on ? 'var(--caution)' : 'currentColor'} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[t]} /></svg>
-                <span style={{ fontSize: 17, fontWeight: 600 }}>{PROFILES[t].label}</span>
-                <span className="mono" style={{ fontSize: 11, color: 'var(--dim)' }}>Warned at {PROFILES[t].warnRangeM >= 1000 ? `${PROFILES[t].warnRangeM / 1000} km` : `${PROFILES[t].warnRangeM} m`}</span>
+              <button key={t} onClick={() => setVtype(t)} aria-pressed={on} style={{ textAlign: 'left', padding: '12px 14px', borderRadius: 22, border: on ? '2px solid var(--ink)' : '1px solid var(--line)', background: 'var(--card)', display: 'flex', flexDirection: 'column', gap: 6, color: 'var(--ink)', transition: 'border-color .2s' }}>
+                <span style={{ width: 42, height: 42, borderRadius: 14, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: on ? 'var(--amber)' : 'var(--paper)', transition: 'background .2s' }}><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#16130F" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[t]} /></svg></span>
+                <span style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-.02em' }}>{PROFILES[t].label}</span>
+                <span style={{ fontSize: 13, color: 'var(--mute)' }}>Warned at {range(PROFILES[t].warnRangeM)}</span>
               </button>
             );
           })}
         </div>
-        <div role="radiogroup" aria-label="Location source" style={{ marginTop: 16, padding: 5, borderRadius: 999, border: '1px solid var(--line2)', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
+
+        <div className="card" style={{ marginTop: 10, padding: '12px 14px 12px 16px', borderRadius: 22 }}>
+          <label htmlFor="road" style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--mute)' }}>EXPRESSWAY</label>
+          <select id="road" className="select" value={roadId} onChange={(e) => { setRoadId(e.target.value); setLocate({ state: 'idle', text: '' }); }} style={{ width: '100%', marginTop: 2, fontSize: 18, letterSpacing: '-.02em' }}>
+            {CORRIDORS.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10 }}>
+            <p style={{ flex: 1, minWidth: 0, margin: 0, fontSize: 13, lineHeight: 1.4, color: locate.state === 'error' ? 'var(--hazardInk)' : 'var(--mute)' }}>{locate.text || `${corridor.from} to ${corridor.to} · ${corridor.lengthKm} km`}</p>
+            <button onClick={locateMe} disabled={locate.state === 'busy'} style={{ height: 34, padding: '0 12px', borderRadius: 999, border: 0, background: 'var(--paper)', fontSize: 13, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /><circle cx="12" cy="12" r="6" /></svg>
+              {locate.state === 'busy' ? 'Finding…' : 'Use my location'}
+            </button>
+          </div>
+        </div>
+
+        <div role="radiogroup" aria-label="Location source" style={{ marginTop: 10, padding: 5, borderRadius: 999, background: 'var(--sunk)', display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))' }}>
           {(['demo', 'gps'] as Mode[]).map((m) => (
-            <button key={m} role="radio" aria-checked={mode === m} onClick={() => setMode(m)} style={{ border: 0, borderRadius: 999, padding: 12, background: mode === m ? 'var(--fg)' : 'transparent', color: mode === m ? 'var(--bg)' : 'var(--mute)', fontWeight: mode === m ? 600 : 400 }}>{m === 'demo' ? 'Demo drive' : 'Real GPS'}</button>
+            <button key={m} role="radio" aria-checked={mode === m} onClick={() => setMode(m)} style={{ height: 44, borderRadius: 999, border: 0, background: mode === m ? 'var(--card)' : 'transparent', fontSize: 15, fontWeight: mode === m ? 600 : 500, color: mode === m ? 'var(--ink)' : 'var(--mute)', transition: 'background .2s' }}>{m === 'demo' ? 'Demo drive' : 'Real GPS'}</button>
           ))}
         </div>
-        <p style={{ margin: '10px 4px 0', fontSize: 13, color: 'var(--dim)', lineHeight: 1.45 }}>
-          {mode === 'demo' ? 'Puts you on the Yamuna Expressway at km 122.6, just behind the simulated traffic, driving towards Agra. Sensors still work.' : 'Uses your real location and speed.'}
+        <p style={{ margin: '10px 4px 0', fontSize: 13, lineHeight: 1.45, color: 'var(--mute)' }}>
+          {mode === 'demo' ? `You join the ${corridor.name} at km ${(corridor.demoKm - 1.4).toFixed(1)}, towards ${corridor.to}, just behind the demo traffic.` : 'Uses your real location and speed. Fog comes live from Open-Meteo for where you are.'}
         </p>
-        <button className="btn btn-primary" onClick={start} style={{ marginTop: 'auto', minHeight: 60, fontSize: 17 }}>Start driving →</button>
-        <p style={{ margin: '10px 0 0', textAlign: 'center', fontSize: 12, color: 'var(--dim)' }}>Never touch your phone while driving. Warnings are spoken.</p>
+        <button className="btn btn-ink" onClick={start} style={{ marginTop: 'auto', width: '100%', height: 56 }}>Start driving<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg></button>
+        <p style={{ margin: '10px 0 0', textAlign: 'center', fontSize: 12, color: 'var(--mute)' }}>Never touch your phone while driving. Warnings are spoken.</p>
       </main>
     );
   }
@@ -366,125 +437,139 @@ export default function DrivePage() {
   const speed = Math.round(pos?.speedKmh ?? 0);
   const safe = safeSpeedKmh(visM, vtype);
   const live = status === 'live';
-  const elapsed = alert ? (Date.now() - alert.receivedAt) / 1000 : 0;
-  void elapsed;
   const remaining = alert ? Math.max(0, Math.round(alert.distanceM - Math.abs((pos?.chainageM ?? alert.chAt) - alert.chAt))) : 0;
   const critical = alert?.severity === 'CRITICAL';
-  const tone = stoppedSafely ? 'var(--clear)' : alert ? (critical ? 'var(--hazard)' : 'var(--caution)') : 'var(--clear)';
-  const ringMax = alert ? Math.max(alert.distanceM, 1) : 100;
-  const ringFrac = alert ? remaining / ringMax : Math.min(1, speed / 100);
+  const brake = !!alert && critical && !stoppedSafely;
+  const warn = !!alert && !critical && !stoppedSafely;
+  const hi = lang === 'hi';
+  const bg = brake ? '#E5482A' : warn ? '#F4A81D' : stoppedSafely ? '#DDF0E5' : '#F2EDE6';
+  const fg = brake ? '#FFFFFF' : '#16130F';
+  const cardBg = brake ? 'rgba(255,255,255,.16)' : warn ? 'rgba(255,255,255,.45)' : '#FFFFFF';
+  const chipBg = brake ? 'rgba(255,255,255,.18)' : warn ? 'rgba(255,255,255,.4)' : '#FFFFFF';
+  const ghostBg = brake ? 'rgba(255,255,255,.12)' : warn ? 'rgba(255,255,255,.35)' : '#FFFFFF';
+  const towards = pos?.dir === -1 ? corridor.from : corridor.to;
+  const frac = alert && !stoppedSafely ? remaining / Math.max(alert.distanceM, 1) : stoppedSafely ? 1 : speed / 100;
+  const tickOn = brake ? '#FFFFFF' : stoppedSafely ? '#1E8A5A' : '#16130F';
+  const tickOff = brake ? 'rgba(255,255,255,.28)' : warn ? 'rgba(22,19,15,.18)' : '#E1D9CE';
+  const message = alert && !stoppedSafely ? (hi ? alert.messageHi : alert.messageEn)
+    : stoppedSafely ? (hi ? 'आप सुरक्षित रुक गए। पीछे वालों को बता दिया।' : 'You stopped safely. Vehicles behind you are warned.')
+    : visM < 500 ? (hi ? `आगे कोहरा है। ${safe} से ज़्यादा न चलाइए।` : `Fog ahead. Keep under ${safe} km/h.`)
+    : (hi ? 'रास्ता साफ़ है। सावधान रहिए।' : 'Road is clear. Stay alert.');
+  const questions = hi ? ['कितना कोहरा है आगे?', 'मेरी सुरक्षित स्पीड?', 'नज़दीकी अस्पताल?'] : ['How foggy is it?', 'My safe speed?', 'Nearest hospital?'];
 
   return (
-    <main className={critical && !stoppedSafely ? 'flash' : undefined} style={{ minHeight: '100dvh', maxWidth: 480, margin: '0 auto', padding: '20px 18px 22px', display: 'flex', flexDirection: 'column', background: 'var(--bg)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <span className="pill" style={{ color: 'var(--caution)', borderColor: 'rgba(255,181,71,.35)' }}>{PROFILES[vtype].label.toUpperCase()}{mode === 'demo' ? ' · DEMO' : ''}</span>
-        <span className="mono" style={{ fontSize: 12, color: live ? 'var(--clear)' : 'var(--caution)', display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span className={`dot ${live ? 'pulse' : ''}`} style={{ background: live ? 'var(--clear)' : 'var(--caution)' }} />{live ? 'LIVE' : status.toUpperCase()}
-        </span>
-      </div>
-      <p style={{ margin: '14px 0 0', fontSize: 14, color: 'var(--mute)' }}>{YAMUNA.name} · {pos ? kmLabel(pos.chainageM) : '…'} → Agra</p>
-
-      <p className="mono" style={{ margin: '18px 0 0', textAlign: 'center', fontSize: 13, letterSpacing: '.18em', color: tone }}>
-        {stoppedSafely ? `STOPPED ${remaining} M BEFORE THE HAZARD` : alert ? (critical ? 'STOPPED VEHICLE AHEAD' : 'TRAFFIC BRAKING AHEAD') : 'ALL CLEAR'}
-      </p>
-      <h1 style={{ margin: '6px 0 0', textAlign: 'center', fontSize: alert ? 60 : 40, lineHeight: .92, fontWeight: 800, letterSpacing: '-.05em', color: alert ? tone : 'var(--fg)' }}>
-        {stoppedSafely ? 'Stopped safely' : alert ? (critical ? 'BRAKE NOW' : 'SLOW DOWN') : 'Drive safe'}
-      </h1>
-
-      <div style={{ position: 'relative', margin: '20px auto 0', width: 230, height: 230 }}>
-        <svg viewBox="0 0 230 230" width="230" height="230" aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
-          <circle cx="115" cy="115" r="100" fill="none" stroke="#1a1f29" strokeWidth="12" />
-          <circle cx="115" cy="115" r="100" fill="none" stroke={tone} strokeWidth="12" strokeLinecap="round" strokeDasharray="628" strokeDashoffset={628 * (1 - ringFrac)} transform="rotate(-90 115 115)" style={{ transition: 'stroke-dashoffset .3s' }} />
-        </svg>
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-          <span style={{ fontSize: 80, fontWeight: 600, letterSpacing: '-.05em', lineHeight: 1 }}>{alert && !stoppedSafely ? remaining : speed}</span>
-          <span className="mono" style={{ fontSize: 13, color: 'var(--mute)' }}>{alert && !stoppedSafely ? 'METRES TO HAZARD' : 'KM/H'}</span>
+    <div className={brake ? 'flash' : undefined} style={{ minHeight: '100dvh', background: bg, color: fg, transition: 'background .45s, color .45s' }}>
+      <main style={{ minHeight: '100dvh', maxWidth: 480, margin: '0 auto', padding: '20px 20px 18px', display: 'flex', flexDirection: 'column', position: 'relative' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <span style={{ height: 32, padding: '0 12px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', fontSize: 13, fontWeight: 600, background: chipBg }}>{PROFILES[vtype].label} · {mode === 'demo' ? 'Demo' : 'GPS'}</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600 }}><span className={live ? 'blink dot' : 'dot'} style={{ background: brake ? '#FFFFFF' : live ? '#1E8A5A' : '#F4A81D' }} />{live ? 'Live' : status}</span>
         </div>
-      </div>
+        <p style={{ margin: '10px 0 0', fontSize: 14, opacity: 0.75 }}>{corridor.short} · {pos ? kmLabel(pos.chainageM) : '…'} · towards {towards}</p>
 
-      {alert && (
-        <p style={{ margin: '14px 0 0', textAlign: 'center', fontFamily: "'Noto Sans Devanagari', sans-serif", fontSize: 18, lineHeight: 1.45, color: 'var(--peach)' }}>
-          {lang === 'hi' ? alert.messageHi : alert.messageEn}
+        <p className="label" style={{ margin: '14px 0 0', textAlign: 'center', color: 'inherit', opacity: 0.8 }}>
+          {stoppedSafely ? `Stopped ${remaining} m before the hazard` : brake ? 'Stopped vehicle ahead' : warn ? 'Traffic braking ahead' : visM < 500 ? 'All clear · fog ahead' : 'All clear'}
         </p>
-      )}
+        <p key={brake ? 'b' : warn ? 'w' : stoppedSafely ? 's' : 'c'} className="in" style={{ margin: '6px 0 0', textAlign: 'center', fontSize: brake || warn ? 56 : 44, lineHeight: 0.95, fontWeight: 700, letterSpacing: '-.045em' }}>
+          {stoppedSafely ? 'Stopped safely' : brake ? 'BRAKE NOW' : warn ? 'SLOW DOWN' : 'Drive safe'}
+        </p>
 
-      <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-        <div className="card" style={{ padding: '14px 16px' }}>
-          <p className="mono" style={{ margin: 0, fontSize: 11, color: 'var(--dim)' }}>VISIBILITY</p>
-          <p style={{ margin: '6px 0 0', fontSize: 30, fontWeight: 600 }}>{visM}<span style={{ fontSize: 15, color: 'var(--dim)' }}> m</span></p>
-          <label className="mono" style={{ display: 'inline-block', marginTop: 6, fontSize: 11, color: 'var(--peach)', cursor: 'pointer' }}>
-            {fogBusy ? 'reading fog…' : fogInfo ? `${fogInfo.source === 'bedrock' ? 'AI · Bedrock' : 'on-device'} · ${fogInfo.level}` : 'Read fog from photo'}
+        <div style={{ position: 'relative', margin: '12px auto 0', width: 200, height: 200 }}>
+          <Ticks size={200} frac={frac} on={tickOn} off={tickOff} />
+          <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+            <span className="num" style={{ fontSize: 76, lineHeight: 0.9 }}>{alert && !stoppedSafely ? remaining : speed}</span>
+            <span style={{ marginTop: 6, fontSize: 14, fontWeight: 600, opacity: 0.7 }}>{alert && !stoppedSafely ? 'metres to the hazard' : 'km/h'}</span>
+          </div>
+        </div>
+
+        <p className="hi" style={{ margin: '10px 0 0', textAlign: 'center', fontSize: 17, lineHeight: 1.4, fontWeight: 600, minHeight: 48 }}>{message}</p>
+
+        <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 10 }}>
+          <label style={{ padding: '14px 16px', borderRadius: 20, background: cardBg, cursor: 'pointer' }}>
+            <p style={{ margin: 0, fontSize: 13, fontWeight: 500, opacity: 0.7 }}>Visibility</p>
+            <p className="num" style={{ margin: '6px 0 0', fontSize: 30, lineHeight: 1 }}>{visM >= 2000 ? '2+' : visM}<span style={{ fontSize: 15, opacity: 0.6, letterSpacing: '-.02em' }}> {visM >= 2000 ? 'km' : 'm'}</span></p>
+            <p style={{ margin: '6px 0 0', fontSize: 12, fontWeight: 600, color: brake ? '#FFFFFF' : warn ? '#16130F' : '#7A4A00' }}>{fogBusy ? 'Reading fog…' : fogInfo || mode === 'gps' ? fogSrc : `${fogSrc} · tap for photo`}</p>
             <input type="file" accept="image/*" capture="environment" onChange={onFogPhoto} style={{ display: 'none' }} />
           </label>
-        </div>
-        <div className="card" style={{ padding: '14px 16px' }}>
-          <p className="mono" style={{ margin: 0, fontSize: 11, color: 'var(--dim)' }}>SAFE SPEED</p>
-          <p style={{ margin: '6px 0 0', fontSize: 30, fontWeight: 600, color: 'var(--clear)' }}>{alert ? alert.safeSpeedKmh : safe}<span style={{ fontSize: 15, color: 'var(--dim)' }}> km/h</span></p>
-          {speed > safe && <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--hazard)' }}>You: {speed} km/h</p>}
-        </div>
-      </div>
-
-      {sent && <p className="pill" style={{ marginTop: 12, alignSelf: 'center', color: 'var(--clear)' }}>{sent}</p>}
-
-      <div className="card" style={{ marginTop: 12, padding: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <button className="btn" onClick={onMic} aria-label="Ask the co-pilot by voice" style={{ minHeight: 40, padding: '0 14px', borderColor: listening ? 'var(--clear)' : undefined, color: listening ? 'var(--clear)' : undefined }}>
-            {listening ? '● listening' : '🎙 Ask'}
-          </button>
-          {(lang === 'hi' ? ['कितना कोहरा है आगे?', 'मेरी सुरक्षित स्पीड?', 'नज़दीकी अस्पताल?'] : ['How foggy is it?', 'My safe speed?', 'Nearest hospital?']).map((q) => (
-            <button key={q} className="pill" onClick={() => ask(q)} style={{ fontFamily: "'Noto Sans Devanagari', var(--mono)", fontSize: 12 }}>{q}</button>
-          ))}
-        </div>
-        {chat && (
-          <div style={{ marginTop: 10, fontFamily: "'Noto Sans Devanagari', var(--sans)", fontSize: 14, lineHeight: 1.45 }}>
-            <p style={{ margin: 0, color: 'var(--mute)' }}>“{chat.q}”</p>
-            <p style={{ margin: '4px 0 0', color: 'var(--fg)' }}>{chat.a} <span className="mono" style={{ fontSize: 10, color: 'var(--dim)' }}>{chat.src}</span></p>
+          <div style={{ padding: '14px 16px', borderRadius: 20, background: cardBg }}>
+            <p style={{ margin: 0, fontSize: 13, fontWeight: 500, opacity: 0.7 }}>Safe speed</p>
+            <p className="num" style={{ margin: '6px 0 0', fontSize: 30, lineHeight: 1 }}>{alert ? alert.safeSpeedKmh : safe}<span style={{ fontSize: 15, opacity: 0.6, letterSpacing: '-.02em' }}> km/h</span></p>
+            <p style={{ margin: '6px 0 0', fontSize: 12, fontWeight: 600, color: brake ? '#FFFFFF' : speed > safe ? (warn ? '#16130F' : '#B8321A') : '#1E8A5A' }}>You: {speed} km/h{speed <= safe ? ' · good' : ''}</p>
           </div>
-        )}
-      </div>
+        </div>
 
-      <div style={{ marginTop: 'auto', paddingTop: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {mode === 'demo' && (
-          <div className="card" style={{ padding: 14 }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 14, color: 'var(--mute)' }}>
+        <div style={{ marginTop: 10, padding: 10, borderRadius: 20, background: cardBg }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button onClick={onMic} aria-label="Ask the co-pilot by voice" style={{ width: 38, height: 38, borderRadius: '50%', border: 0, background: brake ? '#FFFFFF' : '#16130F', color: brake ? '#B8321A' : '#FFFFFF', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
+            </button>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <p className="hi" style={{ margin: 0, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{listening ? (hi ? 'सुन रहे हैं…' : 'Listening…') : chat?.q ? `“${chat.q}”` : (hi ? 'कुछ भी पूछिए' : 'Ask the co-pilot')}</p>
+              <p className="hi" style={{ margin: '2px 0 0', fontSize: 13, opacity: 0.75, lineHeight: 1.35 }}>{chat ? chat.a : hi ? 'कोहरा, स्पीड या अस्पताल के बारे में' : 'About fog, speed or hospitals'}{chat?.src ? <span style={{ fontSize: 11, opacity: 0.7 }}> · {chat.src}</span> : null}</p>
+            </div>
+            {listening && <div aria-hidden="true" style={{ display: 'flex', gap: 2, alignItems: 'center', height: 20 }}>{[0, 0.15, 0.3, 0.45, 0.6, 0.75].map((d) => <span key={d} className="bar" style={{ width: 3, height: 20, borderRadius: 2, background: brake ? '#FFFFFF' : '#16130F', animationDelay: `${d}s` }} />)}</div>}
+          </div>
+          <div style={{ marginTop: 8, display: 'flex', gap: 6, overflowX: 'auto', scrollbarWidth: 'none' }}>
+            {questions.map((q) => <button key={q} className="hi" onClick={() => ask(q)} style={{ height: 30, padding: '0 10px', borderRadius: 999, border: `1px solid ${brake ? 'rgba(255,255,255,.35)' : 'rgba(22,19,15,.12)'}`, background: 'transparent', fontSize: 12, fontWeight: 600, color: fg, whiteSpace: 'nowrap', flex: 'none' }}>{q}</button>)}
+          </div>
+        </div>
+
+        <div style={{ marginTop: 'auto', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {mode === 'demo' && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 13, fontWeight: 600, opacity: 0.85 }}>
               Speed
-              <input type="range" min={0} max={100} step={5} value={demoSpeed} onChange={(e) => setDemoSpeed(Number(e.target.value))} style={{ flex: 1, accentColor: 'var(--peach)' }} aria-label="Demo speed" />
-              <span className="mono" style={{ color: 'var(--fg)', width: 64, textAlign: 'right' }}>{demoSpeed} km/h</span>
+              <input type="range" min={0} max={100} step={5} value={demoSpeed} onChange={(e) => setDemoSpeed(Number(e.target.value))} style={{ flex: 1, accentColor: brake ? '#FFFFFF' : '#16130F' }} aria-label="Demo speed" />
+              <span className="num" style={{ width: 70, textAlign: 'right', letterSpacing: '-.02em' }}>{demoSpeed} km/h</span>
             </label>
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 10 }}>
+            <button className="btn" onClick={hardBrake} style={{ height: 56, background: brake ? '#FFFFFF' : '#E5482A', color: brake ? '#B8321A' : '#FFFFFF' }}>Hard brake</button>
+            <button className="btn" onClick={driveOn} style={{ height: 56, background: ghostBg, color: fg, border: `1px solid ${brake ? 'rgba(255,255,255,.35)' : 'rgba(22,19,15,.12)'}` }}>Drive on</button>
           </div>
+          <button onClick={triggerCrash} style={{ height: 36, border: 0, background: 'transparent', fontSize: 14, fontWeight: 600, opacity: 0.75, color: fg }}>Simulate crash</button>
+        </div>
+
+        {sent && <p className="in" style={{ position: 'absolute', left: 20, right: 20, bottom: 150, margin: 0, padding: '10px 14px', borderRadius: 999, background: '#16130F', color: '#FFFFFF', fontSize: 13, fontWeight: 600, textAlign: 'center', boxShadow: '0 12px 30px rgba(22,19,15,.25)' }}>{sent}</p>}
+      </main>
+
+      {crash && <SosScreen crash={crash} lang={lang} onOk={imOk} onSend={sendSos} />}
+    </div>
+  );
+}
+
+function SosScreen({ crash, lang, onOk, onSend }: { crash: Crash; lang: Lang; onOk: () => void; onSend: () => void }) {
+  const left = Math.max(0, Math.ceil(SOS_COUNTDOWN_S - (Date.now() - crash.at) / 1000));
+  const hi = lang === 'hi';
+  return (
+    <div role="alertdialog" aria-label="Crash detected" className="in" style={{ position: 'fixed', inset: 0, zIndex: 50, background: '#16130F', color: '#FFFFFF', overflowY: 'auto' }}>
+      <div style={{ minHeight: '100dvh', maxWidth: 480, margin: '0 auto', padding: '44px 24px 24px', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
+        {!crash.sosSent ? (
+          <>
+            <p className="label" style={{ margin: 0, color: '#F4A81D' }}>Crash detected</p>
+            <h1 className="hi" style={{ margin: '12px 0 0', fontSize: 40, lineHeight: 1.1, fontWeight: 600, letterSpacing: '-.02em' }}>{hi ? 'क्या आप ठीक हैं?' : 'Are you OK?'}</h1>
+            <p style={{ margin: '8px 0 0', fontSize: 15, color: '#C9C1B6' }}>{hi ? 'Are you OK? ' : ''}Help is sent when the count ends.</p>
+            <div style={{ position: 'relative', marginTop: 28, width: 236, height: 236 }}>
+              <Ticks size={236} frac={left / SOS_COUNTDOWN_S} on="#E5482A" off="rgba(242,237,230,.18)" />
+              <span className="num" style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 96 }}>{left}</span>
+            </div>
+            <p style={{ margin: '20px 0 0', fontSize: 14, lineHeight: 1.5, color: '#C9C1B6' }}>Vehicles behind you are already warned. Next, your km and the nearest hospital, {crash.hospital}, go to the control room.</p>
+            <button className="btn hi" onClick={onOk} style={{ marginTop: 'auto', width: '100%', height: 64, background: '#FFFFFF', color: '#16130F', fontSize: 20 }}>मैं ठीक हूँ · I&apos;m OK</button>
+            <button className="btn" onClick={onSend} style={{ marginTop: 10, width: '100%', height: 56, background: '#E5482A', color: '#FFFFFF' }}>Send help now</button>
+          </>
+        ) : (
+          <>
+            <p className="label" style={{ margin: 0, color: '#1E8A5A' }}>SOS sent</p>
+            <h1 style={{ margin: '12px 0 0', fontSize: 44, lineHeight: 1.02, fontWeight: 600, letterSpacing: '-.04em' }}><span style={{ color: '#A39A8E' }}>Help is</span><br />on the way.</h1>
+            <div style={{ marginTop: 28, width: '100%', padding: 18, borderRadius: 24, background: 'rgba(255,255,255,.08)', textAlign: 'left' }}>
+              <p style={{ margin: 0, fontSize: 13, color: '#C9C1B6' }}>Nearest hospital</p>
+              <p style={{ margin: '4px 0 0', fontSize: 20, fontWeight: 600, letterSpacing: '-.02em' }}>{crash.hospital}</p>
+              <p style={{ margin: '4px 0 0', fontSize: 14, color: '#C9C1B6' }}>about {crash.distanceKm} km away · vehicles behind you have been warned</p>
+            </div>
+            <a className="btn" href={`tel:${EMERGENCY.all}`} style={{ marginTop: 'auto', width: '100%', height: 60, background: '#E5482A', color: '#FFFFFF', fontSize: 18 }}>Call {EMERGENCY.all}</a>
+            <a className="btn" href={`tel:${EMERGENCY.highway}`} style={{ marginTop: 10, width: '100%', height: 52, background: 'rgba(255,255,255,.12)', color: '#FFFFFF' }}>Highway helpline {EMERGENCY.highway}</a>
+            <button onClick={onOk} style={{ marginTop: 10, height: 40, border: 0, background: 'transparent', color: '#C9C1B6', fontSize: 14, fontWeight: 600 }}>Close</button>
+          </>
         )}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-          <button className="btn btn-danger" style={{ minHeight: 56 }} onClick={hardBrake}>Hard brake</button>
-          <button className="btn" style={{ minHeight: 56 }} onClick={driveOn}>Drive on</button>
-        </div>
-        <button className="btn" style={{ minHeight: 44, fontSize: 14, color: 'var(--mute)' }} onClick={triggerCrash}>Simulate crash</button>
-        <p className="mono" style={{ margin: 0, textAlign: 'center', fontSize: 11, color: 'var(--dim)' }}>id {vid.current}</p>
       </div>
-      {crash && (
-        <div role="alertdialog" aria-label="Crash detected" style={{ position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(4,6,10,.94)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-          <div style={{ width: '100%', maxWidth: 420, textAlign: 'center' }}>
-            {!crash.sosSent ? (
-              <>
-                <p className="mono" style={{ margin: 0, fontSize: 13, letterSpacing: '.18em', color: 'var(--hazard)' }}>CRASH DETECTED</p>
-                <h1 style={{ margin: '8px 0 0', fontSize: 46, lineHeight: 1, fontWeight: 800, letterSpacing: '-.04em' }}>{lang === 'hi' ? 'क्या आप ठीक हैं?' : 'Are you OK?'}</h1>
-                <p style={{ margin: '18px 0 0', fontSize: 96, fontWeight: 700, color: 'var(--hazard)', lineHeight: 1 }}>{Math.max(0, Math.ceil(SOS_COUNTDOWN_S - (Date.now() - crash.at) / 1000))}</p>
-                <p style={{ margin: '8px 0 0', color: 'var(--mute)' }}>Sending SOS with your location to the control room and {crash.hospital}.</p>
-                <button className="btn btn-primary" onClick={imOk} style={{ marginTop: 22, width: '100%', minHeight: 64, fontSize: 20 }}>{lang === 'hi' ? 'मैं ठीक हूँ' : "I'm OK"}</button>
-                <button className="btn btn-danger" onClick={sendSos} style={{ marginTop: 10, width: '100%', minHeight: 52 }}>Send help now</button>
-              </>
-            ) : (
-              <>
-                <p className="mono" style={{ margin: 0, fontSize: 13, letterSpacing: '.18em', color: 'var(--clear)' }}>SOS SENT</p>
-                <h1 style={{ margin: '8px 0 0', fontSize: 40, lineHeight: 1.05, fontWeight: 800, letterSpacing: '-.04em' }}>Help is on the way</h1>
-                <p style={{ margin: '14px 0 0', color: 'var(--mute)', lineHeight: 1.5 }}>Nearest hospital: <b style={{ color: 'var(--fg)' }}>{crash.hospital}</b>, about {crash.distanceKm} km away. Vehicles behind you have been warned.</p>
-                <a className="btn btn-danger" href={`tel:${EMERGENCY.all}`} style={{ marginTop: 22, width: '100%', minHeight: 60, fontSize: 18 }}>Call {EMERGENCY.all}</a>
-                <a className="btn" href={`tel:${EMERGENCY.highway}`} style={{ marginTop: 10, width: '100%', minHeight: 50 }}>Highway helpline {EMERGENCY.highway}</a>
-                <button className="btn" onClick={imOk} style={{ marginTop: 10, width: '100%', minHeight: 44, color: 'var(--mute)' }}>Close</button>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-    </main>
+    </div>
   );
 }

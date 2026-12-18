@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import { WebSocketServer } from 'ws';
 import mqttPacket from 'mqtt-packet';
-import { ROADS, YAMUNA, snapToRoad, directionOf, findAffected, buildAlert, kmLabel } from '../packages/core/src/index.ts';
+import { ROADS, YAMUNA, CORRIDOR_BY_ID, snapToRoad, pointAtChainage, directionOf, findAffected, buildAlert, kmLabel } from '../packages/core/src/index.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/web/out');
@@ -42,7 +42,7 @@ const SEARCH_M = 1300;
 const MAX_OFFSET_M = 3000;
 
 const vehicles = new Map(); // vid -> VehicleState
-let fogReading = null;      // latest { visibilityM, ts } from a driver's fog photo
+const fogReadings = new Map(); // road id -> latest { visibilityM, ts } from a driver's fog photo
 const hazards = [];         // recent hazard summaries
 const clients = new Set();  // { ws, id, subs: string[] }
 
@@ -119,7 +119,8 @@ function hazard(ev) {
   const hi = dir === 1 ? h.chainageM : h.chainageM + SEARCH_M;
   const nearby = [...vehicles.values()].filter((v) => v.roadDir === `${road.id}#${dir}` && v.chainageM >= lo && v.chainageM <= hi);
   const affected = findAffected(h, nearby, started);
-  const vis = fogReading && started - fogReading.ts < 10 * 60000 ? fogReading.visibilityM : VISIBILITY_M;
+  const fr = fogReadings.get(road.id);
+  const vis = fr && started - fr.ts < 10 * 60000 ? fr.visibilityM : VISIBILITY_M;
   const alerts = affected.map((a) => buildAlert(h, a, vis, started));
   for (const al of alerts) publishJson(`kk/alerts/${al.vid}`, al);
 
@@ -145,15 +146,79 @@ function onPublish(topic, payload) {
   if (topic.startsWith('kk/telemetry/')) ingest(msg);
   else if (topic.startsWith('kk/events/')) hazard(msg);
   else if (topic.startsWith('kk/fog/') && typeof msg.visibilityM === 'number') {
-    fogReading = { visibilityM: msg.visibilityM, ts: msg.ts ?? Date.now() };
+    fogReadings.set(topic.split('/')[2] || 'yamuna', { visibilityM: msg.visibilityM, ts: msg.ts ?? Date.now() });
     log(`~ fog reading ${msg.visibilityM} m (${msg.level}, ${msg.source}) at ${msg.km}`);
   }
+}
+
+// ---------- live traffic from TomTom (free key, kept on this laptop only) ----------
+const KEY_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'tomtom-key.txt');
+function tomtomKey() {
+  if (process.env.TOMTOM_KEY) return process.env.TOMTOM_KEY.trim();
+  try { return fs.readFileSync(KEY_FILE, 'utf8').trim(); } catch { return ''; }
+}
+const ICON = { 1: 'Accident', 2: 'Fog', 3: 'Danger', 4: 'Rain', 5: 'Ice', 6: 'Jam', 7: 'Lane closed', 8: 'Road closed', 9: 'Road works', 10: 'Wind', 11: 'Flooding', 14: 'Broken down vehicle' };
+const trafficCache = new Map();
+async function traffic(roadId) {
+  const c = CORRIDOR_BY_ID[roadId];
+  const empty = { key: false, ok: false, points: [], incidents: [], ts: Date.now() };
+  if (!c) return { ...empty, error: 'unknown road' };
+  const key = tomtomKey();
+  if (!key) return empty;
+  const hit = trafficCache.get(roadId);
+  if (hit && Date.now() - hit.ts < (hit.ok ? 10 * 60000 : 60000)) return hit;
+  let out;
+  try {
+    const spots = c.towns.map((t) => {
+      const s = snapToRoad(c.road, t.lat, t.lon);
+      const p = pointAtChainage(c.road, s.chainageM);
+      return { name: t.name, lat: p.lat, lon: p.lon };
+    });
+    const points = await Promise.all(spots.map(async (t) => {
+      const r = await fetch(`https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json?key=${key}&point=${t.lat},${t.lon}&unit=KMPH`);
+      if (!r.ok) throw new Error(`TomTom flow ${r.status}`);
+      const f = (await r.json()).flowSegmentData ?? {};
+      return { name: t.name, currentKmh: f.currentSpeed ?? 0, freeKmh: f.freeFlowSpeed ?? 0, closed: !!f.roadClosure, confidence: f.confidence ?? 0 };
+    }));
+    const fields = '{incidents{type,geometry{type,coordinates},properties{id,iconCategory,magnitudeOfDelay,events{description},from,to,delay}}}';
+    const seen = new Map();
+    await Promise.all(spots.map(async (t) => {
+      const bbox = [t.lon - 0.12, t.lat - 0.12, t.lon + 0.12, t.lat + 0.12].map((n) => n.toFixed(4)).join(',');
+      const r = await fetch(`https://api.tomtom.com/traffic/services/5/incidentDetails?key=${key}&bbox=${bbox}&fields=${encodeURIComponent(fields)}&language=en-GB&timeValidityFilter=present`);
+      if (!r.ok) return;
+      for (const i of (await r.json()).incidents ?? []) {
+        const g = i.geometry ?? {};
+        const first = g.type === 'Point' ? g.coordinates : g.coordinates?.[0];
+        if (!first) continue;
+        const s = snapToRoad(c.road, first[1], first[0]);
+        if (s.offsetM > 1500) continue; // on some other road
+        const pr = i.properties ?? {};
+        const id = pr.id ?? `${first[0]},${first[1]}`;
+        if (seen.has(id)) continue;
+        const desc = pr.events?.[0]?.description ?? '';
+        seen.set(id, { kind: ICON[pr.iconCategory] ?? 'Incident', text: [desc, pr.from && pr.to ? `${pr.from} to ${pr.to}` : ''].filter(Boolean).join(' · '), lat: first[1], lon: first[0], km: kmLabel(s.chainageM), chainageM: Math.round(s.chainageM), delayS: pr.delay ?? 0 });
+      }
+    }));
+    out = { key: true, ok: true, points, incidents: [...seen.values()].sort((a, b) => a.chainageM - b.chainageM), ts: Date.now() };
+    log(`~ traffic ${c.short}: ${points.map((p) => `${p.name} ${p.currentKmh}/${p.freeKmh}`).join(', ')}, ${out.incidents.length} incident(s)`);
+  } catch (e) {
+    out = { key: true, ok: false, error: String(e?.message ?? e), points: [], incidents: [], ts: Date.now() };
+    log(`~ traffic ${roadId} failed: ${out.error}`);
+  }
+  trafficCache.set(roadId, out);
+  return out;
 }
 
 // ---------- HTTP (/state, /health) + WebSocket upgrade ----------
 const server = http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   const urlPath = (req.url ?? '/').split('?')[0];
+  if (urlPath === '/traffic') {
+    res.setHeader('content-type', 'application/json');
+    const road = new URL(req.url ?? '/', 'http://x').searchParams.get('road') ?? 'yamuna';
+    traffic(road).then((t) => res.end(JSON.stringify(t)), (e) => res.end(JSON.stringify({ key: false, ok: false, error: String(e), points: [], incidents: [] })));
+    return;
+  }
   if (urlPath !== '/health' && urlPath !== '/state') return serveSite(urlPath, res);
   res.setHeader('content-type', 'application/json');
   if (urlPath.endsWith('/health')) return res.end(JSON.stringify({ ok: true, mode: 'local', ts: Date.now() }));

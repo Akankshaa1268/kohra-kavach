@@ -1,451 +1,383 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import './landing.css';
+import { useMemo } from 'react';
+import { CORRIDORS } from '@kk/core';
+import { Logo, Wordmark, roadGeom, useClock } from '@/lib/ui';
 
-/* ---------- static art for the hero (fog lines, specks, sonar rings) ---------- */
-function useHeroArt() {
-  return useMemo(() => {
-    let seed = 7;
-    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-    const fog: { d: string; w: string; o: string }[] = [];
-    const N = 54;
-    for (let i = 0; i < N; i++) {
-      const t = i / (N - 1);
-      const base = 372 + Math.pow(t, 1.6) * 440;
-      const amp = 4 + t * 46;
-      const ph = i * 0.37, ph2 = i * 0.91;
-      let d = '';
-      for (let x = -60; x <= 1500; x += 24) {
-        const valley = -Math.exp(-Math.pow((x - 720) / 180, 2)) * (6 + t * 30);
-        const hills = Math.sin(x * 0.0042 + ph) * amp + Math.sin(x * 0.011 + ph2) * amp * 0.35;
-        const y = base + hills * (0.6 + 0.4 * Math.abs(x - 720) / 720) + valley;
-        d += (x === -60 ? 'M' : 'L') + x + ' ' + y.toFixed(1) + ' ';
-      }
-      fog.push({ d, w: (0.6 + t * 0.6).toFixed(2), o: (0.85 - t * 0.7).toFixed(2) });
+const ROAD = roadGeom([[-40, 118], [110, 122], [240, 160], [360, 236], [500, 318], [650, 372], [800, 438], [930, 520], [1040, 590]]);
+const KINDS = ['truck', 'car', 'bus', 'car', 'bike', 'car', 'truck'] as const;
+const fillOf = (k: string) => (k === 'truck' ? '#F4A81D' : k === 'bus' ? '#7FA7D9' : '#FFFFFF');
+const lenOf = (k: string) => (k === 'truck' ? 40 : k === 'bus' ? 34 : k === 'bike' ? 14 : 22);
+const indian = (n: number) => { const s = String(Math.round(n)); return s.length <= 3 ? s : `${s.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',')},${s.slice(-3)}`; };
+const AWS: [string, string, string][] = [['IoT Core', 'live pipe', '#1E8A5A'], ['Lambda', 'the brain', '#F4A81D'], ['DynamoDB', 'live state', '#7FA7D9'], ['Cognito', 'guest access', '#A39A8E'], ['Bedrock', 'fog vision and co-pilot', '#E5482A'], ['Polly', 'speaks Hindi', '#1E8A5A'], ['SNS', 'crash SOS', '#E5482A'], ['API Gateway', 'state and AI', '#7FA7D9'], ['Amplify', 'hosting', '#A39A8E'], ['CDK', 'infrastructure', '#F4A81D']];
+const H2 = { margin: '12px 0 0', fontSize: 56, lineHeight: 1, fontWeight: 600, letterSpacing: '-.04em' } as const;
+const SECTION = { maxWidth: 1240, margin: '0 auto', padding: '120px 32px 0' } as const;
+const H3 = { margin: '20px 0 0', fontSize: 24, lineHeight: 1.2, fontWeight: 600, letterSpacing: '-.02em' } as const;
+const BODY = { margin: '8px 0 0', fontSize: 15, lineHeight: 1.5, color: 'var(--mute)' } as const;
+
+export default function Landing() {
+  const ms = useClock(120);
+  const sec = ms / 1000;
+
+  // ---- chain reaction map, 14 s loop ----
+  const L = 14, t = sec % L, H = 0.62, v = 0.035, meters = 3000;
+  const cars: { x: number; y: number; a: number; len: number; fill: string }[] = [];
+  const tags: { l: number; t: number; text: string; bg: string; fg: string }[] = [];
+  const lp = ROAD.at(Math.min(H, H - v * 5 + v * t), -1);
+  const leadStopped = t >= 5;
+  cars.push({ ...lp, len: 40, fill: leadStopped ? '#E5482A' : '#F4A81D' });
+  if (leadStopped && t < 12.6) tags.push({ l: lp.x / 10, t: lp.y / 6.2, text: 'HARD BRAKE', bg: '#E5482A', fg: '#FFFFFF' });
+  for (let k = 1; k <= 6; k++) {
+    const tw = 5 + 0.3 * k, sp = H - 0.03 * k, s0 = sp - 0.04 - v * tw;
+    let s: number;
+    if (t < tw) s = s0 + v * t;
+    else { const stw = s0 + v * tw, d = sp - stw, T = (2 * d) / v, tau = Math.min(t - tw, T); s = stw + v * tau - ((v * v) / (4 * d)) * tau * tau; }
+    const p = ROAD.at(s, -1), kind = KINDS[k];
+    cars.push({ ...p, len: lenOf(kind), fill: fillOf(kind) });
+    if (t >= tw && t < 12.6 && (k === 1 || k === 3 || k === 5)) {
+      const gap = Math.round(((H - s) * meters) / 10) * 10, crit = gap < 400, safe = t - tw > 2.6;
+      tags.push({ l: p.x / 10, t: p.y / 6.2, text: safe ? 'Stopped safely' : `${crit ? 'BRAKE NOW' : 'SLOW DOWN'} ${gap} m`, bg: safe ? '#1E8A5A' : crit ? '#16130F' : '#F4A81D', fg: safe || crit ? '#FFFFFF' : '#16130F' });
     }
-    const specks = Array.from({ length: 70 }, () => ({ x: +(rnd() * 1440).toFixed(0), y: +(rnd() * 330).toFixed(0), r: +(0.6 + rnd() * 1.2).toFixed(1), d: (rnd() * 3).toFixed(2) }));
-    const rings = [1, 2, 3, 4, 5, 6].map((k) => ({ rx: 60 + k * 90, ry: 12 + k * 14, d: (k * 0.6).toFixed(1), dash: k % 2 ? '2 6' : undefined }));
-    return { fogA: fog.filter((_, i) => i % 3 === 0), fogB: fog.filter((_, i) => i % 3 === 1), fogC: fog.filter((_, i) => i % 3 === 2), specks, rings };
-  }, []);
-}
+  }
+  for (let j = 0; j < 3; j++) { const p = ROAD.at(1 - ((sec * 0.03 + j * 0.33) % 1), 1); cars.push({ ...p, a: p.a + 180, len: 22, fill: '#FFFFFF' }); }
+  const hz = ROAD.at(H, -1);
+  const showHazard = t >= 5 && t < 12.6;
+  const stage = t < 5 ? 0 : t < 5.3 ? 1 : t < 5.6 ? 2 : t < 9.2 ? 3 : 4;
+  const stageNames: [string, string][] = [['Cruising in fog', '#1E8A5A'], ['Hard brake detected', '#B8321A'], ['AWS finds 6 vehicles behind', '#7A4A00'], ['Warnings delivered', '#B8321A'], ['Everyone stopped · 0 crashes', '#1E8A5A']];
+  const stepText = ['Cruising at 60 km/h in 40 m fog', 'Truck brakes hard at km 124.7', 'IoT Core and Lambda find who is behind', 'Each phone gets its own warning', 'Everyone stops in time'];
 
-type Fog = { d: string; w: string; o: string }[];
-const FogLines = ({ lines, cls }: { lines: Fog; cls: string }) => (
-  <g className={cls}>{lines.map((f, i) => <path key={i} d={f.d} fill="none" stroke="url(#v0Fog)" strokeWidth={f.w} opacity={f.o} />)}</g>
-);
+  // ---- hero phone, 10 s loop ----
+  const h = sec % 10, braking = h >= 3 && h < 7.5, stopped = h >= 7.5;
+  const metres = braking ? Math.max(30, Math.round(300 - (h - 3) * 62)) : 0;
+  const vis = 38 + Math.round(3 * Math.sin(sec / 1.7));
+  const warned = braking || stopped ? Math.min(8, Math.floor((h - 3) * 10) + 1) : 0;
+  const chipBg = braking ? 'rgba(255,255,255,.18)' : '#FFFFFF';
 
-function GlowDefs() {
-  return (
-    <defs>
-      <radialGradient id="v0Glow" cx="720" cy="372" r="560" gradientUnits="userSpaceOnUse">
-        <stop offset="0" style={{ stopColor: 'var(--hazard)', stopOpacity: 0.5 }} />
-        <stop offset=".35" style={{ stopColor: 'var(--glowMid)', stopOpacity: 0.35 }} />
-        <stop offset="1" style={{ stopColor: 'var(--bg)', stopOpacity: 0 }} />
-      </radialGradient>
-      <linearGradient id="v0Fog" x1="0" y1="0" x2="1440" y2="0" gradientUnits="userSpaceOnUse">
-        <stop offset="0" style={{ stopColor: 'var(--fogDeep)' }} />
-        <stop offset=".32" style={{ stopColor: 'var(--fog)' }} />
-        <stop offset=".46" style={{ stopColor: 'var(--caution)' }} />
-        <stop offset=".5" style={{ stopColor: 'var(--hazard)' }} />
-        <stop offset=".54" style={{ stopColor: 'var(--caution)' }} />
-        <stop offset=".68" style={{ stopColor: 'var(--fog)' }} />
-        <stop offset="1" style={{ stopColor: 'var(--fogDeep)' }} />
-      </linearGradient>
-    </defs>
-  );
-}
-
-/* ---------- the looping road demo ---------- */
-const VEHICLES = [
-  { id: 'lead', lane: 1, start: 60, k: 't' },
-  { id: 'you', lane: 1, start: 40, k: 'c' },
-  { id: 'b1', lane: 0, start: 48, k: 'b' },
-  { id: 'c2', lane: 2, start: 36, k: 'c' },
-  { id: 'c3', lane: 1, start: 22, k: 'c' },
-  { id: 't2', lane: 2, start: 14, k: 't' },
-  { id: 'c4', lane: 0, start: 10, k: 'c' }
-];
-const STAGES: [string, string][] = [['Cruising in fog', 'clear'], ['Hard brake detected', 'hazard'], ['AWS finds 6 vehicles behind', 'caution'], ['Warnings delivered in milliseconds', 'hazard'], ['Everyone stopped · 0 crashes', 'clear']];
-const STEP_TEXT = ['Cruising at 60 km/h in 40 m fog', 'Truck brakes hard at km 126.8', 'IoT Core and Lambda find who is behind', 'Each phone gets its own warning', 'Everyone stops in time'];
-
-function useTick(ms: number) {
-  const [tick, setTick] = useState(0);
-  useEffect(() => { const id = setInterval(() => setTick((t) => t + 1), ms); return () => clearInterval(id); }, [ms]);
-  return tick;
-}
-
-function RoadDemo() {
-  const tick = useTick(100);
-  const phase = Math.floor(tick / 7) % 14;
-  const reset = phase === 0;
-  const cruise = 2.2;
-  const decel = [2.2, 1.6, 1.0, 0.5, 0.15, 0];
-  const posAt = (start: number, isLead: boolean) => {
-    let x = start;
-    for (let p = 1; p <= phase; p++) {
-      if (p <= 4) x += cruise;
-      else if (isLead) x += 0;
-      else if (p >= 6) x += decel[Math.min(p - 6, decel.length - 1)];
-      else x += cruise;
-    }
-    return x;
-  };
-  const leadX = posAt(60, true);
-  const braking = phase >= 4 && phase <= 12;
-  const warned = phase >= 5 && phase <= 12;
-  const done = phase === 13;
-  const laneTop = [18, 50, 82];
-  const cars = VEHICLES.map((v) => {
-    const isLead = v.id === 'lead';
-    const x = posAt(v.start, isLead);
-    const gapM = Math.max(0, Math.round((leadX - x) * 20));
-    const w = v.k === 't' ? 64 : v.k === 'b' ? 56 : 38;
-    let color = v.k === 't' ? '#ffb547' : v.k === 'b' ? '#6f8cff' : '#b9c7d8';
-    let glow = 'none', label = '', labelBg = '';
-    if (isLead && braking) { color = '#ff4a3d'; glow = '0 0 24px rgba(255,74,61,.75)'; label = 'HARD BRAKE'; labelBg = '#ff4a3d'; }
-    if (!isLead && warned) {
-      const crit = gapM < 420;
-      label = (crit ? 'BRAKE NOW ' : 'SLOW DOWN ') + gapM + ' m'; labelBg = crit ? '#e5392c' : '#c77a00';
-      glow = crit ? '0 0 18px rgba(255,74,61,.55)' : '0 0 14px rgba(255,181,71,.5)';
-      if (v.id === 'you') label = 'YOU · ' + label;
-    }
-    if (done) { label = isLead ? '' : 'stopped safely'; labelBg = '#13916b'; glow = 'none'; if (isLead) color = '#ff4a3d'; }
-    return { id: v.id, isLead, x, top: laneTop[v.lane], w, color, glow, label, labelBg };
-  });
-  const youGap = Math.max(0, Math.round((leadX - posAt(40, false)) * 20));
-  const stage = phase < 4 ? 0 : phase === 4 ? 1 : phase === 5 ? 2 : phase < 13 ? 3 : 4;
-  const [stageLabel, stageTone] = STAGES[stage];
-  const alert = warned;
-  const laneState = phase >= 6 && phase <= 13 ? 'paused' : 'running';
-  const lane = (top: string) => (
-    <div className="v0-lane" style={{ position: 'absolute', left: 0, right: 0, top, height: 2, background: 'repeating-linear-gradient(90deg,var(--lane) 0 40px,transparent 40px 60px)', backgroundSize: '60px 2px', animationPlayState: laneState }} />
-  );
-
-  return (
-    <section id="demo" style={{ maxWidth: 1160, margin: '0 auto', padding: '90px 24px 40px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', gap: 20, flexWrap: 'wrap' }}>
-        <div>
-          <p className="v0-kick">Live demo · runs on a loop</p>
-          <h2 className="v0-h2" style={{ marginTop: 12 }}>Watch one brake <span className="ser">protect</span> everyone</h2>
-        </div>
-        <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: '8px 14px', borderRadius: 999, border: '1px solid var(--line2)', fontSize: 12, color: `var(--${stageTone})` }}>
-          <span className="v0-pulse" style={{ width: 7, height: 7, borderRadius: '50%', background: `var(--${stageTone})` }} />{stageLabel}
-        </span>
-      </div>
-      <div style={{ marginTop: 32, display: 'flex', flexWrap: 'wrap', gap: 20, alignItems: 'stretch' }}>
-        <div className="v0-box" style={{ flex: '999 1 560px', minWidth: 0, borderRadius: 24, padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--dim)' }}><span>Yamuna Expressway · towards Agra →</span><span>visibility 40 m</span></div>
-          <div role="img" aria-label="Top-down road: a truck brakes, and every vehicle behind it gets a warning and stops in time" style={{ position: 'relative', height: 310, borderRadius: 16, background: 'var(--road)', overflow: 'hidden' }}>
-            {lane('33.3%')}
-            {lane('66.6%')}
-            {braking && <span className="v0-ripple" style={{ position: 'absolute', left: `${leadX + 2.4}%`, top: '50%', width: 90, height: 90, borderRadius: '50%', border: '2px solid var(--hazard)' }} />}
-            {cars.map((c) => (
-              <div key={c.id} style={{ position: 'absolute', left: `${c.x}%`, top: `${c.top}%`, width: c.w, height: 28, marginTop: -14, borderRadius: 8, background: c.color, boxShadow: c.glow, transition: reset ? 'none' : 'left .7s linear, background .3s, box-shadow .3s' }}>
-                <span style={{ position: 'absolute', right: 3, top: 4, width: 5, height: 20, borderRadius: 2, background: 'rgba(255,255,255,.75)' }} />
-                {c.label && (
-                  <span className="mono" style={{ position: 'absolute', [c.isLead ? 'top' : 'bottom']: 34, left: '50%', transform: 'translateX(-50%)', whiteSpace: 'nowrap', padding: '4px 8px', borderRadius: 8, background: c.labelBg, color: '#fff', fontSize: 11, fontWeight: 500 }}>{c.label}</span>
-                )}
-              </div>
-            ))}
-            <div style={{ position: 'absolute', top: 0, bottom: 0, right: 0, width: '46%', background: 'linear-gradient(90deg,transparent,var(--veil) 60%)', pointerEvents: 'none' }} />
-          </div>
-          <ol style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 8 }}>
-            {STEP_TEXT.map((text, i) => {
-              const on = i === stage;
-              const tone = STAGES[i][1];
-              return (
-                <li key={i} style={{ padding: '10px 12px', borderRadius: 12, border: `1px solid ${on ? `var(--${tone})` : 'var(--line2)'}`, background: on ? `color-mix(in srgb, var(--${tone}) 12%, transparent)` : 'transparent', transition: 'all .4s' }}>
-                  <p className="mono" style={{ margin: 0, fontSize: 11, color: `var(--${tone})` }}>0{i + 1}</p>
-                  <p style={{ margin: '4px 0 0', fontSize: 13, lineHeight: 1.35, color: on ? 'var(--fg)' : 'var(--dim)' }}>{text}</p>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-        <div style={{ flex: '1 1 280px', display: 'flex', justifyContent: 'center' }}>
-          <div style={{ width: 280, height: 540, borderRadius: 44, background: '#05070b', padding: 10, border: '1px solid var(--line2)', boxShadow: '0 30px 70px rgba(0,0,0,.35)' }}>
-            <div style={{ width: '100%', height: '100%', borderRadius: 36, padding: '22px 18px', display: 'flex', flexDirection: 'column', color: '#eef3f8', background: '#05070b', boxShadow: alert ? 'inset 0 0 0 3px #ff4a3d, inset 0 0 90px rgba(255,74,61,.45)' : 'inset 0 0 0 1px #1c2634', transition: 'box-shadow .4s' }}>
-              <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}><span style={{ color: '#ffb547' }}>CAR · YOU</span><span style={{ color: '#49e3b5' }}>● LIVE</span></div>
-              <p className="mono" style={{ margin: '26px 0 0', textAlign: 'center', fontSize: 11, letterSpacing: '.16em', color: done ? '#49e3b5' : alert ? '#ff8a7f' : '#ffb547' }}>{done ? 'ALL CLEAR' : alert ? 'STOPPED VEHICLE AHEAD' : 'FOG AHEAD'}</p>
-              <p style={{ margin: '6px 0 0', textAlign: 'center', fontSize: 40, fontWeight: 700, letterSpacing: '-.04em', lineHeight: 0.95, color: done ? '#49e3b5' : alert ? '#ff4a3d' : '#eef3f8' }}>{done ? 'STOPPED' : alert ? 'BRAKE NOW' : 'ALL CLEAR'}</p>
-              <div style={{ position: 'relative', margin: '22px auto 0', width: 170, height: 170 }}>
-                <svg viewBox="0 0 170 170" width="170" height="170" aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
-                  <circle cx="85" cy="85" r="74" fill="none" stroke="#1a1f29" strokeWidth="9" />
-                  <circle cx="85" cy="85" r="74" fill="none" stroke={alert ? '#ff4a3d' : '#49e3b5'} strokeWidth="9" strokeLinecap="round" strokeDasharray="465" strokeDashoffset={alert ? Math.round(465 * (1 - Math.min(1, youGap / 500))) : 140} transform="rotate(-90 85 85)" style={{ transition: 'stroke-dashoffset .6s, stroke .4s' }} />
-                </svg>
-                <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                  <span style={{ fontSize: 58, fontWeight: 600, letterSpacing: '-.05em', lineHeight: 1 }}>{alert ? youGap : 60}</span>
-                  <span className="mono" style={{ fontSize: 11, color: '#a9b5c4' }}>{alert ? 'METRES' : 'KM/H'}</span>
-                </div>
-              </div>
-              <p style={{ margin: '16px 0 0', textAlign: 'center', fontFamily: "'Noto Sans Devanagari',sans-serif", fontSize: 14, lineHeight: 1.45, color: '#ffcf99', minHeight: 42 }}>{alert ? 'आगे गाड़ी रुकी है। ब्रेक लगाइए।' : 'आगे कोहरा है। धीरे चलिए।'}</p>
-              <div style={{ marginTop: 'auto', display: 'flex', gap: 8 }}>
-                <div style={{ flex: 1, padding: 10, borderRadius: 14, background: '#0b0f16', border: '1px solid #1c2634' }}><p className="mono" style={{ margin: 0, fontSize: 10, color: '#8b97a8' }}>VISIBILITY</p><p style={{ margin: '3px 0 0', fontSize: 20, fontWeight: 600 }}>40 m</p></div>
-                <div style={{ flex: 1, padding: 10, borderRadius: 14, background: '#0b0f16', border: '1px solid #1c2634' }}><p className="mono" style={{ margin: 0, fontSize: 10, color: '#8b97a8' }}>SAFE SPEED</p><p style={{ margin: '3px 0 0', fontSize: 20, fontWeight: 600, color: '#49e3b5' }}>30</p></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/* ---------- count-up stats ---------- */
-const indian = (n: number) => { const s = String(Math.round(n)); if (s.length <= 3) return s; const last3 = s.slice(-3); return s.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + last3; };
-
-function Stats() {
-  const [k, setK] = useState(0);
-  useEffect(() => {
-    let t = 0;
-    const id = setInterval(() => { t += 1; setK(Math.min(1, t / 22)); if (t >= 22) clearInterval(id); }, 100);
-    return () => clearInterval(id);
-  }, []);
-  const e = 1 - Math.pow(1 - k, 3);
+  // ---- count-up stats and small loops ----
+  const e = 1 - Math.pow(1 - Math.min(1, sec / 2.4), 3);
+  const sosLeft = Math.max(0, 10 - Math.floor(sec % 11));
+  const chainStep = Math.floor((sec * 2.4) % 9);
+  const tl = Math.floor((sec * 6) % 52);
+  const wave = useMemo(() => Array.from({ length: 28 }, (_, i) => ({ h: 12 + Math.round(Math.abs(Math.sin(i * 1.3)) * 38) + (i === 18 ? 18 : 0), c: i > 16 && i < 21 ? '#E5482A' : '#16130F', d: i * 0.07 })), []);
   const stats = [
-    { big: indian(184769 * e), unit: '', text: 'road deaths in India in 2025, the highest ever', tone: 'fg' },
-    { big: (25.9 * e).toFixed(1), unit: '%', text: 'of crashes were rear-end, the crash fog causes', tone: 'caution' },
-    { big: (1.2 * e).toFixed(1), unit: ' km', text: 'early warning range for loaded trucks', tone: 'peach' },
-    { big: String(Math.round(12 * (1 - e))), unit: ' crashes', text: 'in our fog simulator runs, every vehicle stopped in time', tone: 'clear' }
+    { k: 'Road deaths, 2025', big: indian(184769 * e), unit: '', text: 'people killed on India’s roads, the highest ever', c: '#16130F' },
+    { k: 'Rear-end crashes', big: (25.9 * e).toFixed(1), unit: '%', text: 'of crashes hit from behind, the crash fog causes', c: '#B8321A' },
+    { k: 'One fog pileup', big: String(Math.round(13 * e)), unit: ' lives', text: 'lost on the Yamuna Expressway near Mathura', c: '#16130F' },
+    { k: 'Truck warning range', big: (1.2 * e).toFixed(1), unit: ' km', text: 'early warning for loaded trucks, which need the most room', c: '#7A4A00' }
   ];
-  return (
-    <div style={{ marginTop: 48, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,220px),1fr))', gap: 32, borderTop: '1px solid var(--line2)', paddingTop: 36 }}>
-      {stats.map((s) => (
-        <div key={s.text}>
-          <p style={{ margin: 0, fontSize: 56, fontWeight: 600, letterSpacing: '-.045em', lineHeight: 1, color: `var(--${s.tone})`, fontVariantNumeric: 'tabular-nums' }}>{s.big}<span style={{ fontSize: 26, color: 'var(--dim)' }}>{s.unit}</span></p>
-          <p style={{ margin: '10px 0 0', fontSize: 15, lineHeight: 1.5, color: 'var(--mute)' }}>{s.text}</p>
-        </div>
-      ))}
-    </div>
-  );
-}
 
-/* ---------- content ---------- */
-const FACTS = [
-  { big: '1,84,769', text: 'road deaths in India in 2025', tone: 'fg' },
-  { big: '506', text: 'deaths every day', tone: 'fg' },
-  { big: '25.9%', text: 'of crashes hit from behind', tone: 'caution' },
-  { big: '13', text: 'killed in one fog pileup, Mathura, 16 Dec 2025', tone: 'hazard' },
-  { big: '< 1 s', text: 'from hard brake to warning', tone: 'clear' }
-];
-const AWS = [['IoT Core', 'live pipe', 'clear'], ['Lambda', 'the brain', 'caution'], ['DynamoDB', 'live state', 'fog'], ['Cognito', 'guest access', 'fog'], ['Bedrock', 'fog vision and co-pilot', 'peach'], ['Polly', 'speaks', 'clear'], ['Transcribe', 'listens', 'clear'], ['Location Service', 'maps, hospitals', 'caution'], ['SNS', 'crash SOS', 'hazard'], ['Amplify', 'hosting', 'fog'], ['CDK', 'infrastructure', 'fog']];
-const HOW = [
-  { offset: 36, title: 'A vehicle brakes hard', text: 'The phone feels it and tells AWS IoT Core instantly.', bg: '#ff4a3d', fg: '#ffffff', tag: 'MOTION SENSOR · GPS', n: '01' },
-  { offset: 0, title: 'AWS finds who’s behind', text: 'Same road, same direction, inside each vehicle’s range.', bg: '#ffb547', fg: '#1a1206', tag: 'IOT CORE · LAMBDA', n: '02' },
-  { offset: 36, title: 'They stop in time', text: 'Red flash, vibration and a voice in Hindi or English.', bg: '#49e3b5', fg: '#04211a', tag: 'VOICE · UNDER 1 S', n: '03' }
-];
-const RANGES = [{ k: 'Truck', p: 100, m: '1,200 m', tone: 'caution', d: 0 }, { k: 'Bus', p: 83, m: '1,000 m', tone: 'peach', d: 0.15 }, { k: 'Car', p: 42, m: '500 m', tone: 'fog', d: 0.3 }, { k: 'Bike', p: 42, m: '500 m', tone: 'fogDeep', d: 0.45 }];
-const WAVE = [0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 0.2, 0.5, 0.8, 0.1, 0.4];
-const VIEWS = [
-  { href: '/drive/', tone: 'hazard', path: '/drive · phone', title: 'Driver screen', text: 'Full-screen warnings, distance countdown, safe speed for the fog, and crash SOS.' },
-  { href: '/control/', tone: 'caution', path: '/control · laptop', title: 'Control room', text: 'A live map of the highway for police: every vehicle, hazard and SOS as it happens.' },
-  { href: '/control/', tone: 'clear', path: '/control · traffic simulator', title: 'Chain reaction test', text: 'Start 12 vehicles, stop one suddenly, and watch every vehicle behind it stop in time.' }
-];
-const card = { borderRadius: 26, padding: 28 } as const;
-const mono12 = (color: string) => ({ margin: 0, fontFamily: "'JetBrains Mono',monospace", fontSize: 12, color, letterSpacing: '.08em' });
-const h3 = { margin: '10px 0 0', fontSize: 26, letterSpacing: '-.03em', fontWeight: 600 } as const;
-const body = { margin: '10px 0 0', fontSize: 14, lineHeight: 1.55, color: 'var(--mute)' } as const;
-
-export default function Home() {
-  const art = useHeroArt();
   return (
-    <div className="v0">
-      <header style={{ position: 'relative', zIndex: 5, maxWidth: 1160, margin: '0 auto', padding: '26px 24px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap', borderBottom: '1px solid var(--line)' }}>
-        <a href="#top" style={{ fontWeight: 600, fontSize: 20, letterSpacing: '-.02em' }}>Kohra <span className="ser">Kavach</span></a>
-        <nav aria-label="Main" style={{ display: 'flex', gap: 26, fontSize: 14, color: 'var(--mute)', flexWrap: 'wrap' }}><a href="#demo">Live demo</a><a href="#how">How it works</a><a href="#features">Features</a><a href="#why">Why now</a></nav>
-        <Link href="/drive/" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: '10px 18px', borderRadius: 999, background: 'var(--btn)', color: 'var(--onBtn)', fontSize: 14, fontWeight: 600 }}><span className="v0-pulse" style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--hazard)' }} />Start driving</Link>
+    <div style={{ width: '100%', overflow: 'hidden' }}>
+      <style>{`@media (max-width:980px){.kk-float{display:none!important}.kk-hero{font-size:52px!important}.kk-navmid{display:none!important}.kk-h2{font-size:40px!important}}`}</style>
+      <header style={{ maxWidth: 1240, margin: '0 auto', padding: '24px 32px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+        <a href="#top" style={{ display: 'flex', alignItems: 'center', gap: 10 }}><Logo /><Wordmark /></a>
+        <nav className="kk-navmid" aria-label="Main" style={{ display: 'flex', gap: 4, padding: 5, borderRadius: 999, background: 'var(--card)', border: '1px solid var(--line)', fontSize: 14, fontWeight: 500 }}>
+          <a href="#demo" style={{ padding: '9px 16px', borderRadius: 999, background: 'var(--ink)', color: '#FFFFFF' }}>Live demo</a>
+          <a href="#how" style={{ padding: '9px 16px', borderRadius: 999 }}>How it works</a>
+          <a href="#roads" style={{ padding: '9px 16px', borderRadius: 999 }}>Expressways</a>
+          <a href="#features" style={{ padding: '9px 16px', borderRadius: 999 }}>Features</a>
+        </nav>
+        <Link href="/drive/" className="btn btn-ink" style={{ height: 44, padding: '0 20px', fontSize: 14 }}><span className="blink dot" style={{ background: 'var(--amber)' }} />Open the app</Link>
       </header>
 
-      <section id="top" style={{ position: 'relative', height: 820 }}>
-        <svg viewBox="0 0 1440 820" preserveAspectRatio="xMidYMid slice" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} aria-hidden="true">
-          <GlowDefs />
-          <rect className="v0-breathe" x="0" y="0" width="1440" height="820" fill="url(#v0Glow)" />
-          {art.specks.map((s, i) => <circle key={i} className="v0-twinkle" cx={s.x} cy={s.y} r={s.r} style={{ fill: 'var(--speck)', animationDelay: `${s.d}s` }} />)}
-          {art.rings.map((r, i) => <ellipse key={i} className="v0-sonar" cx="720" cy="372" rx={r.rx} ry={r.ry} fill="none" strokeWidth="1.2" strokeDasharray={r.dash} style={{ stroke: 'var(--hazard)', animationDelay: `${r.d}s` }} />)}
-          <circle className="v0-pulse" cx="704" cy="368" r="5" style={{ fill: 'var(--hazard)' }} />
-          <circle className="v0-pulse" cx="736" cy="368" r="5" style={{ fill: 'var(--hazard)' }} />
-          <circle className="v0-pulse" cx="704" cy="368" r="16" style={{ fill: 'var(--hazard)' }} opacity=".25" />
-          <circle className="v0-pulse" cx="736" cy="368" r="16" style={{ fill: 'var(--hazard)' }} opacity=".25" />
-          <FogLines lines={art.fogA} cls="v0-waveA" />
-          <FogLines lines={art.fogB} cls="v0-waveB" />
-          <FogLines lines={art.fogC} cls="v0-waveC" />
-          <path d="M560 820 L712 380 L728 380 L880 820 Z" style={{ fill: 'var(--peach)' }} opacity=".06" />
-          <path className="v0-dash" d="M720 820 L720 384" style={{ stroke: 'var(--peach)' }} strokeWidth="2.4" strokeDasharray="40 20" opacity=".45" fill="none" />
-        </svg>
-        <div style={{ position: 'relative', maxWidth: 1120, margin: '0 auto', padding: '92px 24px 0', textAlign: 'center' }}>
-          <p className="v0-up mono" style={{ margin: '0 0 20px', fontSize: 13, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--caution)', animationDelay: '.05s' }}>Fog crash shield for Indian highways</p>
-          <h1 className="v0-up" style={{ margin: 0, fontWeight: 700, fontSize: 'clamp(64px,10vw,150px)', lineHeight: 0.9, letterSpacing: '-.045em', animationDelay: '.15s' }}>Kohra <span className="ser" style={{ letterSpacing: '-.01em' }}>Kavach</span></h1>
-          <p className="v0-up" style={{ margin: '26px auto 0', fontSize: 'clamp(20px,2.2vw,28px)', color: 'var(--fg2)', maxWidth: 640, lineHeight: 1.3, animationDelay: '.3s' }}>Fog hides the road. Not the danger.</p>
-          <div className="v0-up" style={{ marginTop: 36, display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap', animationDelay: '.45s' }}>
-            <Link className="v0-cta" href="/drive/">Start driving</Link>
-            <a className="v0-ghost" href="#demo">Watch it work</a>
+      <section id="top" style={{ position: 'relative', maxWidth: 1240, margin: '0 auto', padding: '0 32px' }}>
+        <div className="card" style={{ position: 'relative', borderRadius: 40, padding: '72px 32px 0', textAlign: 'center', overflow: 'hidden', minHeight: 840 }}>
+          <span className="pill rise" style={{ background: 'var(--paper)', animationDelay: '.05s' }}><span className="blink dot" style={{ background: 'var(--hazard)' }} />Fog season · {CORRIDORS.length} expressways across India</span>
+          <h1 className="kk-hero rise" style={{ margin: '22px auto 0', maxWidth: 1300, fontSize: 'clamp(48px, 6.6vw, 92px)', lineHeight: 0.95, fontWeight: 600, letterSpacing: '-.045em', animationDelay: '.15s' }}><span style={{ color: 'var(--soft)' }}>One brake in fog.</span><br />Everyone behind it knows.</h1>
+          <p className="rise" style={{ margin: '24px auto 0', maxWidth: 620, fontSize: 18, lineHeight: 1.55, color: 'var(--mute)', animationDelay: '.3s' }}>Kohra Kavach turns every phone on the highway into a fog sensor. When one vehicle brakes hard, every vehicle behind it is warned in milliseconds.</p>
+          <div className="rise" style={{ marginTop: 32, display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap', animationDelay: '.45s' }}>
+            <Link href="/drive/" className="btn btn-ink">Start driving</Link>
+            <a href="#demo" className="btn btn-card">Watch the chain reaction</a>
+          </div>
+
+          <div style={{ position: 'relative', margin: '56px auto 0', width: 300, height: 420 }}>
+            <div style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: -60, borderRadius: '44px 44px 0 0', border: '9px solid var(--ink)', borderBottom: 0, background: braking ? '#E5482A' : stopped ? '#DDF0E5' : '#F2EDE6', transition: 'background .5s', padding: '26px 20px 0', textAlign: 'left', color: braking ? '#FFFFFF' : '#16130F' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, fontWeight: 600 }}>
+                <span style={{ padding: '5px 10px', borderRadius: 999, background: chipBg }}>Car · You</span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><span className="blink dot" style={{ width: 7, height: 7, background: braking ? '#FFFFFF' : '#1E8A5A' }} />Live</span>
+              </div>
+              <p style={{ margin: '22px 0 0', fontSize: 12, fontWeight: 600, letterSpacing: '.08em', textTransform: 'uppercase', opacity: 0.75 }}>{braking ? 'Stopped vehicle ahead' : stopped ? 'You are safe' : 'Fog ahead'}</p>
+              <p style={{ margin: '4px 0 0', fontSize: 36, lineHeight: 1, fontWeight: 700, letterSpacing: '-.04em' }}>{braking ? 'BRAKE NOW' : stopped ? 'Stopped safely' : 'Drive safe'}</p>
+              <div style={{ marginTop: 18, display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                <span className="num" style={{ fontSize: 96, lineHeight: 0.9 }}>{braking ? metres : stopped ? 0 : 60}</span>
+                <span style={{ fontSize: 15, fontWeight: 600, opacity: 0.7 }}>{braking ? 'metres' : 'km/h'}</span>
+              </div>
+              <div style={{ marginTop: 14, height: 8, borderRadius: 999, background: braking ? 'rgba(255,255,255,.25)' : '#E1D9CE', overflow: 'hidden' }}><div style={{ height: '100%', width: `${braking ? Math.round((metres / 300) * 100) : stopped ? 0 : 60}%`, borderRadius: 999, background: braking ? '#FFFFFF' : stopped ? '#1E8A5A' : '#16130F', transition: 'width .3s linear' }} /></div>
+              <p className="hi" style={{ margin: '16px 0 0', fontSize: 16, lineHeight: 1.45, fontWeight: 600, minHeight: 46 }}>{braking ? `आगे ${metres} मीटर पर गाड़ी रुकी है। ब्रेक लगाइए।` : stopped ? 'आप सुरक्षित रुक गए।' : 'आगे कोहरा है। धीरे चलिए।'}</p>
+              <div style={{ marginTop: 14, display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 8 }}>
+                <div style={{ padding: '10px 12px', borderRadius: 16, background: chipBg }}><p style={{ margin: 0, fontSize: 11, fontWeight: 600, opacity: 0.7 }}>VISIBILITY</p><p className="num" style={{ margin: '2px 0 0', fontSize: 22 }}>{vis} m</p></div>
+                <div style={{ padding: '10px 12px', borderRadius: 16, background: chipBg }}><p style={{ margin: 0, fontSize: 11, fontWeight: 600, opacity: 0.7 }}>SAFE SPEED</p><p className="num" style={{ margin: '2px 0 0', fontSize: 22 }}>30 km/h</p></div>
+              </div>
+            </div>
+          </div>
+
+          <div className="kk-float pop" style={floatStyle({ left: '6%', top: 560, animationDelay: '.9s' })}>
+            <span style={iconBox('var(--hazardBg)')}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#B8321A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 6h11v10H2zM13 9h5l3 3.5V16h-8" /><circle cx="6" cy="18" r="1.6" /><circle cx="17" cy="18" r="1.6" /></svg></span>
+            <div style={{ textAlign: 'left' }}><p style={{ margin: 0, fontSize: 12, fontWeight: 600, color: 'var(--hazardInk)' }}>HARD BRAKE · KM 126.8</p><p style={{ margin: '2px 0 0', fontSize: 15, fontWeight: 600 }}>Truck stopped in fog</p></div>
+          </div>
+          <div className="kk-float pop bob" style={floatStyle({ left: '9%', top: 690, animationDelay: '1.3s, 0s' })}>
+            <div style={{ position: 'relative', width: 56, height: 42, borderRadius: 10, overflow: 'hidden', background: '#C9CFD3' }}><div style={{ position: 'absolute', inset: 0, background: 'rgba(242,237,230,.7)' }} /><div className="scan" style={{ position: 'absolute', left: 0, right: 0, height: 2, background: 'var(--hazard)' }} /></div>
+            <div style={{ textAlign: 'left' }}><p style={{ margin: 0, fontSize: 12, fontWeight: 600, color: 'var(--mute)' }}>AI FOG VISION</p><p className="num" style={{ margin: '2px 0 0', fontSize: 15, letterSpacing: '-.02em' }}>{vis} m · dense fog</p></div>
+          </div>
+          <div className="kk-float pop" style={floatStyle({ right: '6%', top: 540, animationDelay: '1.1s' })}>
+            <div style={{ textAlign: 'left' }}><p style={{ margin: 0, fontSize: 12, fontWeight: 600, color: 'var(--mute)' }}>VEHICLES WARNED</p><p style={{ margin: '2px 0 0', display: 'flex', alignItems: 'baseline', gap: 6 }}><span className="num" style={{ fontSize: 34, lineHeight: 1 }}>{warned}</span><span style={{ fontSize: 13, color: 'var(--mute)' }}>in {braking || stopped ? 3 : 2} ms</span></p></div>
+            <div aria-hidden="true" style={{ display: 'flex', gap: 3, alignItems: 'flex-end', height: 34 }}>{Array.from({ length: 8 }, (_, i) => <span key={i} style={{ width: 5, height: 8 + i * 3.4, borderRadius: 3, background: i < warned ? '#16130F' : '#E1D9CE' }} />)}</div>
+          </div>
+          <div className="kk-float pop bob" style={floatStyle({ right: '9%', top: 680, animationDelay: '1.5s, -2s' })}>
+            <span style={{ ...iconBox('var(--ink)'), color: '#FFFFFF', fontSize: 12, fontWeight: 700 }}>SOS</span>
+            <div style={{ textAlign: 'left' }}><p style={{ margin: 0, fontSize: 12, fontWeight: 600, color: 'var(--mute)' }}>NEAREST HOSPITAL</p><p style={{ margin: '2px 0 0', fontSize: 15, fontWeight: 600 }}>Nayati Medicity · 25 km</p></div>
           </div>
         </div>
-        <div className="v0-float" style={{ position: 'absolute', left: 'max(24px,calc(50% - 560px))', top: 430, padding: '12px 16px', borderRadius: 16, background: 'color-mix(in srgb,var(--card) 80%,transparent)', border: '1px solid var(--line2)', backdropFilter: 'blur(8px)' }}>
-          <p className="mono" style={{ margin: 0, fontSize: 11, color: 'var(--hazard)', letterSpacing: '.08em' }}>HARD BRAKE · KM 126.8</p>
-          <p style={{ margin: '4px 0 0', fontSize: 15, fontWeight: 600 }}>Truck stopped in fog</p>
-        </div>
-        <div className="v0-float" style={{ position: 'absolute', right: 'max(24px,calc(50% - 560px))', top: 470, padding: '12px 16px', borderRadius: 16, background: 'color-mix(in srgb,var(--card) 80%,transparent)', border: '1px solid var(--line2)', backdropFilter: 'blur(8px)', animationDelay: '-2.5s' }}>
-          <p className="mono" style={{ margin: 0, fontSize: 11, color: 'var(--clear)', letterSpacing: '.08em' }}>8 VEHICLES WARNED</p>
-          <p style={{ margin: '4px 0 0', fontSize: 15, fontWeight: 600 }}>in milliseconds</p>
-        </div>
       </section>
 
-      <div aria-label="Road safety facts" style={{ borderTop: '1px solid var(--line)', borderBottom: '1px solid var(--line)', padding: '18px 0', overflow: 'hidden' }}>
-        <div className="v0-marq" style={{ display: 'flex', width: 'max-content' }}>
-          {[...FACTS, ...FACTS].map((m, i) => (
-            <span key={i} className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 12, padding: '0 26px', fontSize: 13, whiteSpace: 'nowrap', color: 'var(--dim)' }}>
-              <span style={{ color: `var(--${m.tone})` }}>{m.big}</span>{m.text}<span style={{ color: 'var(--hazard)', marginLeft: 26 }}>/</span>
-            </span>
+      <section style={{ maxWidth: 1240, margin: '0 auto', padding: '24px 32px 0' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 16 }}>
+          {stats.map((s) => (
+            <div key={s.k} className="card lift" style={{ padding: '24px 26px 26px', borderRadius: 28 }}>
+              <p className="label" style={{ margin: 0 }}>{s.k}</p>
+              <p className="num" style={{ margin: '14px 0 0', fontSize: 56, lineHeight: 1, color: s.c }}>{s.big}<span style={{ fontSize: 22, color: 'var(--soft)', letterSpacing: '-.02em' }}>{s.unit}</span></p>
+              <p style={{ margin: '12px 0 0', fontSize: 15, lineHeight: 1.5, color: 'var(--mute)' }}>{s.text}</p>
+            </div>
           ))}
         </div>
-      </div>
-
-      <section style={{ maxWidth: 820, margin: '0 auto', padding: '130px 24px 40px' }}>
-        <h2 style={{ margin: 0, fontWeight: 500, fontSize: 'clamp(32px,3.8vw,50px)', lineHeight: 1.1, letterSpacing: '-.03em' }}>You can see <span style={{ color: 'var(--caution)' }}>40 metres</span>. You&apos;re doing 80. A truck just stopped <span style={{ color: 'var(--hazard)' }}>300 metres</span> ahead.</h2>
-        <div role="img" aria-label="Your view ends at 40 metres, the stopped truck is at 300 metres" className="v0-box" style={{ marginTop: 34, position: 'relative', height: 56, borderRadius: 14, overflow: 'hidden' }}>
-          <div className="v0-grow" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '13%', background: 'linear-gradient(90deg,color-mix(in srgb,var(--caution) 35%,transparent),color-mix(in srgb,var(--caution) 10%,transparent))' }} />
-          <div style={{ position: 'absolute', left: '13%', top: 0, bottom: 0, right: 0, background: 'repeating-linear-gradient(90deg,var(--veil) 0 10px,transparent 10px 20px)' }} />
-          <span className="mono" style={{ position: 'absolute', left: 14, top: '50%', transform: 'translateY(-50%)', fontSize: 12 }}>YOU</span>
-          <span className="mono" style={{ position: 'absolute', left: '13%', top: '50%', transform: 'translate(8px,-50%)', fontSize: 12, color: 'var(--caution)' }}>40 m · you can see this far</span>
-          <span className="v0-pulse mono" style={{ position: 'absolute', right: 16, top: '50%', transform: 'translateY(-50%)', display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--hazard)' }}><span style={{ width: 12, height: 12, borderRadius: 3, background: 'var(--hazard)' }} />300 m · stopped truck</span>
-        </div>
-        <p style={{ margin: '30px 0 0', fontSize: 19, lineHeight: 1.65, color: 'var(--mute)' }}>Nobody behind it knows. In fog, one hard brake turns into twenty crashes in seconds. Kohra Kavach turns every phone on the road into a fog sensor. The moment a vehicle brakes hard, everyone behind it hears it, feels it and sees it: <span style={{ color: 'var(--fg)' }}>in under a second.</span></p>
+        <p style={{ margin: '14px 4px 0', fontSize: 13, color: 'var(--mute)' }}>Sources: MoRTH, Road Accidents in India 2025. PTI and Hindustan Times, 16 to 17 Dec 2025.</p>
       </section>
 
-      <RoadDemo />
-
-      <section id="how" style={{ maxWidth: 1160, margin: '0 auto', padding: '110px 24px 40px' }}>
-        <p className="v0-kick" style={{ marginBottom: 14 }}>How it works</p>
-        <h2 className="v0-h2" style={{ maxWidth: 700 }}>Three steps. <span className="ser">Under one second.</span></h2>
-        <div style={{ marginTop: 56, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: 18, alignItems: 'start' }}>
-          {HOW.map((h) => (
-            <div key={h.n} className="v0-card v0-box" style={{ marginTop: h.offset, padding: 20, borderRadius: 28 }}>
-              <p style={{ margin: '6px 6px 0', fontSize: 20, lineHeight: 1.25, letterSpacing: '-.02em', fontWeight: 500 }}>{h.title}</p>
-              <p style={{ margin: '8px 6px 0', fontSize: 14, lineHeight: 1.55, color: 'var(--mute)' }}>{h.text}</p>
-              <div style={{ marginTop: 22, height: 210, borderRadius: 20, background: h.bg, color: h.fg, padding: '18px 20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', position: 'relative', overflow: 'hidden' }}>
-                <span className="mono" style={{ fontSize: 12 }}>{h.tag}</span>
-                <span style={{ fontSize: 118, fontWeight: 300, letterSpacing: '-.06em', lineHeight: 0.78 }}>{h.n}</span>
-                <span className="v0-pulse" style={{ position: 'absolute', right: 18, top: 18, width: 12, height: 12, borderRadius: '50%', background: h.fg }} />
+      <section id="demo" style={SECTION}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 24, flexWrap: 'wrap' }}>
+          <div>
+            <p className="label" style={{ margin: 0 }}>Live demo · runs on a loop</p>
+            <h2 className="kk-h2" style={H2}><span style={{ color: 'var(--soft)' }}>Watch one brake</span><br />protect everyone.</h2>
+          </div>
+          <span className="pill" style={{ height: 40, color: stageNames[stage][1], borderColor: stageNames[stage][1] }}><span className="blink dot" style={{ background: stageNames[stage][1] }} />{stageNames[stage][0]}</span>
+        </div>
+        <div style={{ marginTop: 32, display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'stretch' }}>
+          <div className="card" style={{ flex: '999 1 620px', minWidth: 0, padding: 12, borderRadius: 32 }}>
+            <div style={{ position: 'relative', width: '100%', aspectRatio: '1000/620', borderRadius: 24, overflow: 'hidden', background: 'var(--map)' }} role="img" aria-label="A truck stops in fog and the vehicles behind it are warned one after another and stop in time">
+              <svg viewBox="0 0 1000 620" preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} aria-hidden="true">
+                <MapBackdrop />
+                <path d={ROAD.d} fill="none" stroke="#DCD2C4" strokeWidth="46" strokeLinecap="round" strokeLinejoin="round" />
+                <path d={ROAD.d} fill="none" stroke="#FFFFFF" strokeWidth="40" strokeLinecap="round" strokeLinejoin="round" />
+                <path d={ROAD.d} fill="none" stroke="#16130F" strokeOpacity=".14" strokeWidth="1.6" strokeDasharray="14 12" />
+                {showHazard && <><circle className="ring" cx={hz.x} cy={hz.y} r="26" fill="none" stroke="#E5482A" strokeWidth="3" /><circle className="ring" cx={hz.x} cy={hz.y} r="26" fill="none" stroke="#E5482A" strokeWidth="2" style={{ animationDelay: '.6s' }} /></>}
+                {cars.map((c, i) => <Vehicle key={i} {...c} />)}
+              </svg>
+              {tags.map((g, i) => <span key={i} style={tagStyle(g)}>{g.text}</span>)}
+              <div style={{ position: 'absolute', left: 16, top: 16, padding: '12px 16px', borderRadius: 18, background: 'var(--card)', border: '1px solid var(--line)' }}>
+                <p style={{ margin: 0, fontSize: 17, fontWeight: 600, letterSpacing: '-.02em' }}>Yamuna Expressway · km 124</p>
+                <p style={{ margin: '2px 0 0', fontSize: 13, color: 'var(--mute)' }}>towards Agra · visibility {vis} m</p>
               </div>
+              <div style={{ position: 'absolute', left: 16, bottom: 16, display: 'flex', alignItems: 'center', gap: 10, padding: '8px 8px 8px 16px', borderRadius: 999, background: 'var(--card)', border: '1px solid var(--line)', fontSize: 14, fontWeight: 600 }}>
+                <span>10 vehicles</span><span style={{ color: 'var(--mute)', fontWeight: 500 }}>· 0 crashes</span>
+                <span style={{ padding: '6px 12px', borderRadius: 999, background: 'var(--ink)', color: '#FFFFFF' }}>Demo</span>
+              </div>
+            </div>
+          </div>
+          <div style={{ flex: '1 1 320px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="card" style={{ padding: 24, borderRadius: 28 }}>
+              <p className="label" style={{ margin: 0 }}>Chain reaction</p>
+              <p style={{ margin: '8px 0 0', fontSize: 24, lineHeight: 1.2, fontWeight: 600, letterSpacing: '-.02em' }}>Truck brakes at km 124.7</p>
+              <ol style={{ margin: '20px 0 0', padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {stepText.map((text, i) => {
+                  const on = i === stage, done = i < stage;
+                  return (
+                    <li key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', borderRadius: 16, background: on ? '#F2EDE6' : 'transparent', transition: 'background .4s' }}>
+                      <span className="num" style={{ width: 28, height: 28, borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, letterSpacing: 0, background: on ? '#16130F' : done ? '#DDF0E5' : '#F2EDE6', color: on ? '#FFFFFF' : done ? '#1E8A5A' : '#6B6359' }}>{i + 1}</span>
+                      <span style={{ fontSize: 15, fontWeight: on ? 600 : 500, color: on || done ? '#16130F' : '#6B6359' }}>{text}</span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+            <div className="card" style={{ padding: 24, borderRadius: 28, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <div><p className="label" style={{ margin: 0 }}>Brake to warning</p><p className="num" style={{ margin: '8px 0 0', fontSize: 48, lineHeight: 1 }}>{braking || stopped ? 3 : 2}<span style={{ fontSize: 20, color: 'var(--soft)', letterSpacing: '-.02em' }}> ms</span></p></div>
+              <Link href="/control/" className="btn btn-ink" style={{ height: 44, fontSize: 14 }}>Open control room</Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="how" style={SECTION}>
+        <p className="label" style={{ margin: 0 }}>How it works</p>
+        <h2 className="kk-h2" style={H2}><span style={{ color: 'var(--soft)' }}>Three steps.</span> Under one second.</h2>
+        <div style={{ marginTop: 40, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(300px,1fr))', gap: 16 }}>
+          <div className="card lift" style={{ padding: 28, borderRadius: 28 }}>
+            <span className="num" style={{ fontSize: 56, lineHeight: 1, color: 'var(--soft)' }}>01</span>
+            <p style={H3}>A vehicle brakes hard</p>
+            <p style={BODY}>The phone&apos;s motion sensor feels the jolt and tells AWS IoT Core straight away.</p>
+            <div aria-hidden="true" style={{ marginTop: 24, height: 72, display: 'flex', alignItems: 'center', gap: 4, padding: '0 14px', borderRadius: 18, background: 'var(--paper)' }}>
+              {wave.map((w, i) => <span key={i} className="bar" style={{ flex: 1, height: w.h, borderRadius: 3, background: w.c, animationDelay: `${w.d}s` }} />)}
+            </div>
+          </div>
+          <div className="card lift" style={{ padding: 28, borderRadius: 28 }}>
+            <span className="num" style={{ fontSize: 56, lineHeight: 1, color: 'var(--soft)' }}>02</span>
+            <p style={H3}>AWS finds who is behind</p>
+            <p style={BODY}>Same road, same direction, inside each vehicle&apos;s own warning range.</p>
+            <div aria-hidden="true" style={{ marginTop: 24, height: 72, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 18px', borderRadius: 18, background: 'var(--paper)' }}>
+              {Array.from({ length: 6 }, (_, i) => <span key={i} style={{ width: i === 0 || i === 4 ? 30 : 20, height: 14, borderRadius: 4, background: 5 - i < chainStep ? '#E5482A' : '#16130F', transition: 'background .3s' }} />)}
+              <span style={{ width: 22, height: 22, borderRadius: '50%', background: 'var(--hazard)' }} />
+            </div>
+          </div>
+          <div className="card lift" style={{ padding: 28, borderRadius: 28 }}>
+            <span className="num" style={{ fontSize: 56, lineHeight: 1, color: 'var(--soft)' }}>03</span>
+            <p style={H3}>Everyone stops in time</p>
+            <p style={BODY}>A red screen, a vibration and a voice in Hindi or English.</p>
+            <div style={{ marginTop: 24, height: 72, display: 'flex', alignItems: 'center', gap: 12, padding: '0 18px', borderRadius: 18, background: 'var(--hazard)', color: '#FFFFFF' }}>
+              <span style={{ fontSize: 20, fontWeight: 700, letterSpacing: '-.03em' }}>BRAKE NOW</span>
+              <span className="hi" style={{ fontSize: 14, fontWeight: 600, opacity: 0.9 }}>ब्रेक लगाइए</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="roads" style={SECTION}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 24, flexWrap: 'wrap' }}>
+          <div>
+            <p className="label" style={{ margin: 0 }}>Coverage</p>
+            <h2 className="kk-h2" style={H2}><span style={{ color: 'var(--soft)' }}>{CORRIDORS.length} expressways.</span><br />One warning network.</h2>
+          </div>
+          <p style={{ margin: 0, maxWidth: 380, fontSize: 16, lineHeight: 1.55, color: 'var(--mute)' }}>The app finds the expressway you are on from your location. Live fog comes from Open-Meteo and live traffic from TomTom.</p>
+        </div>
+        <div style={{ marginTop: 40, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 16 }}>
+          {CORRIDORS.map((c, i) => (
+            <div key={c.id} className="card lift in" style={{ padding: 24, borderRadius: 28, animationDelay: `${i * 0.05}s` }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="label" style={{ margin: 0 }}>{c.state}</span>
+                <span className="num" style={{ fontSize: 15, letterSpacing: '-.01em', color: 'var(--mute)' }}>{c.lengthKm} km</span>
+              </div>
+              <p style={{ margin: '14px 0 0', fontSize: 24, lineHeight: 1.15, fontWeight: 600, letterSpacing: '-.02em' }}>{c.short}</p>
+              <p style={{ margin: '6px 0 0', fontSize: 14, color: 'var(--mute)' }}>{c.from} to {c.to}</p>
+              <p style={{ margin: '14px 0 0', fontSize: 14, lineHeight: 1.5 }}>{c.note}</p>
             </div>
           ))}
         </div>
       </section>
 
-      <section id="features" style={{ maxWidth: 1160, margin: '0 auto', padding: '110px 24px 40px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', gap: 24, flexWrap: 'wrap' }}>
-          <h2 className="v0-h2" style={{ maxWidth: 640 }}>Built for the worst <span className="ser">minute</span> of winter driving</h2>
-          <p style={{ margin: 0, maxWidth: 340, fontSize: 15, lineHeight: 1.55, color: 'var(--mute)' }}>Made for real drivers on the Yamuna Expressway, in the fog season.</p>
+      <section id="features" style={SECTION}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 24, flexWrap: 'wrap' }}>
+          <h2 className="kk-h2" style={{ ...H2, margin: 0, maxWidth: 720 }}><span style={{ color: 'var(--soft)' }}>Built for the worst minute</span> of winter driving.</h2>
+          <p style={{ margin: 0, maxWidth: 340, fontSize: 16, lineHeight: 1.55, color: 'var(--mute)' }}>Every feature below works in the app today.</p>
         </div>
-        <div style={{ marginTop: 48, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,520px),1fr))', gap: 16 }}>
-          <div className="v0-card v0-box" style={card}>
-            <p style={mono12('var(--caution)')}>TRUCKS &amp; BUSES FIRST</p>
-            <h3 style={h3}>Heavy vehicles hear it earlier</h3>
-            <div style={{ marginTop: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {RANGES.map((r) => (
-                <div key={r.k} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span style={{ width: 48, fontSize: 13, color: 'var(--mute)' }}>{r.k}</span>
-                  <div style={{ flex: 1, height: 12, borderRadius: 6, background: 'var(--bg2)', overflow: 'hidden' }}><div className="v0-grow" style={{ width: `${r.p}%`, height: '100%', borderRadius: 6, background: `var(--${r.tone})`, animationDelay: `${r.d}s` }} /></div>
-                  <span className="mono" style={{ width: 64, textAlign: 'right', fontSize: 12 }}>{r.m}</span>
+        <div style={{ marginTop: 40, display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,520px),1fr))', gap: 16 }}>
+          <div className="card lift" style={{ padding: 28, borderRadius: 28 }}>
+            <span className="pill" style={{ height: 30, background: 'var(--amberBg)', borderColor: 'var(--amberBg)', color: 'var(--amberInk)', fontWeight: 600 }}>Trucks &amp; buses first</span>
+            <p style={{ ...H3, margin: '16px 0 0' }}>Heavy vehicles hear it earlier</p>
+            <div style={{ marginTop: 24, display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {[{ k: 'Truck', p: 100, m: '1,200 m', c: '#F4A81D', d: 0 }, { k: 'Bus', p: 83, m: '1,000 m', c: '#7FA7D9', d: 0.15 }, { k: 'Car', p: 42, m: '500 m', c: '#16130F', d: 0.3 }, { k: 'Bike', p: 42, m: '500 m', c: '#A39A8E', d: 0.45 }].map((r) => (
+                <div key={r.k} style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                  <span style={{ width: 52, fontSize: 14, color: 'var(--mute)' }}>{r.k}</span>
+                  <div style={{ flex: 1, height: 14, borderRadius: 999, background: 'var(--paper)', overflow: 'hidden' }}><div className="grow" style={{ width: `${r.p}%`, height: '100%', borderRadius: 999, background: r.c, animationDelay: `${r.d}s` }} /></div>
+                  <span className="num" style={{ width: 72, textAlign: 'right', fontSize: 15, letterSpacing: '-.02em' }}>{r.m}</span>
                 </div>
               ))}
             </div>
           </div>
-          <div className="v0-card v0-box" style={{ ...card, display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ flex: '1 1 200px' }}>
-              <p style={mono12('var(--peach)')}>AI FOG VISION</p>
-              <h3 style={h3}>The camera reads the fog</h3>
-              <p style={body}>Bedrock estimates visibility from a road photo and sets a safe speed.</p>
+          <div className="card lift" style={{ padding: 28, borderRadius: 28, display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ flex: '1 1 220px' }}>
+              <span className="pill" style={{ height: 30, background: 'var(--paper)', fontWeight: 600 }}>AI fog vision</span>
+              <p style={{ ...H3, margin: '16px 0 0' }}>The camera reads the fog</p>
+              <p style={BODY}>Amazon Bedrock estimates visibility from one road photo and sets a new safe speed.</p>
             </div>
-            <div style={{ position: 'relative', width: 220, height: 150, borderRadius: 16, overflow: 'hidden', background: 'linear-gradient(180deg,#cfd6df 0%,#b6bfcb 55%,#7b8492 56%,#5c6472 100%)' }}>
-              <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg,rgba(236,240,245,.9),rgba(236,240,245,.4) 70%)' }} />
-              <div style={{ position: 'absolute', left: '47%', bottom: 0, width: '6%', height: '44%', background: 'rgba(40,44,52,.35)', clipPath: 'polygon(40% 0,60% 0,100% 100%,0 100%)' }} />
-              <div className="v0-scan" style={{ position: 'absolute', left: 0, right: 0, height: 2, background: '#ff4a3d', boxShadow: '0 0 12px #ff4a3d' }} />
-              <span className="mono" style={{ position: 'absolute', left: 10, bottom: 10, padding: '5px 10px', borderRadius: 999, background: '#04060a', color: '#eef3f8', fontSize: 12 }}>≈ 30 m · dense</span>
+            <div style={{ position: 'relative', width: 220, height: 150, borderRadius: 18, overflow: 'hidden', background: '#C9CFD3' }}>
+              <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: '44%', background: '#8E949B' }} />
+              <div style={{ position: 'absolute', left: '47%', bottom: 0, width: '6%', height: '44%', background: '#6F757D' }} />
+              <div style={{ position: 'absolute', inset: 0, background: 'rgba(242,237,230,.72)' }} />
+              <div className="scan" style={{ position: 'absolute', left: 0, right: 0, height: 2, background: 'var(--hazard)' }} />
+              <span className="num" style={{ position: 'absolute', left: 10, bottom: 10, padding: '6px 12px', borderRadius: 999, background: 'var(--ink)', color: '#FFFFFF', fontSize: 13, letterSpacing: '-.01em' }}>{vis} m · dense</span>
             </div>
           </div>
-          <div className="v0-card v0-box" style={card}>
-            <p style={mono12('var(--clear)')}>VOICE CO-PILOT</p>
-            <h3 style={h3}>Ask in Hindi, hear it in Hindi</h3>
-            <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 8, fontFamily: "'Noto Sans Devanagari',sans-serif" }}>
-              <span style={{ alignSelf: 'flex-end', padding: '10px 14px', borderRadius: '16px 16px 4px 16px', background: 'var(--btn)', color: 'var(--onBtn)', fontSize: 15 }}>कितना कोहरा है आगे?</span>
-              <div style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderRadius: '16px 16px 16px 4px', background: 'var(--bg2)', border: '1px solid var(--line2)' }}>
-                <div aria-hidden="true" style={{ display: 'flex', gap: 3, alignItems: 'center', height: 24 }}>{WAVE.map((w, i) => <span key={i} className="v0-bar" style={{ width: 3, height: 24, borderRadius: 2, background: 'var(--clear)', animationDelay: `${w}s` }} />)}</div>
-                <span style={{ fontSize: 15 }}>अगले 2 किमी घना कोहरा है।</span>
+          <div className="card lift" style={{ padding: 28, borderRadius: 28 }}>
+            <span className="pill" style={{ height: 30, background: 'var(--clearBg)', borderColor: 'var(--clearBg)', color: 'var(--clear)', fontWeight: 600 }}>Voice co-pilot</span>
+            <p style={{ ...H3, margin: '16px 0 0' }}>Ask in Hindi, hear it in Hindi</p>
+            <div className="hi" style={{ marginTop: 20, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span style={{ alignSelf: 'flex-end', padding: '11px 16px', borderRadius: '18px 18px 4px 18px', background: 'var(--ink)', color: '#FFFFFF', fontSize: 15 }}>कितना कोहरा है आगे?</span>
+              <div style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 12, padding: '11px 16px', borderRadius: '18px 18px 18px 4px', background: 'var(--paper)' }}>
+                <div aria-hidden="true" style={{ display: 'flex', gap: 3, alignItems: 'center', height: 22 }}>{[0, 0.12, 0.24, 0.36, 0.48, 0.6, 0.72, 0.2, 0.44, 0.68].map((d, i) => <span key={i} className="bar" style={{ width: 3, height: 22, borderRadius: 2, background: 'var(--clear)', animationDelay: `${d}s` }} />)}</div>
+                <span style={{ fontSize: 15 }}>दृश्यता लगभग 40 मीटर है। 30 से ज़्यादा न चलाइए।</span>
               </div>
             </div>
           </div>
-          <div className="v0-card v0-box" style={{ ...card, display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ flex: '1 1 200px' }}>
-              <p style={mono12('var(--hazard)')}>CRASH SOS</p>
-              <h3 style={h3}>Help knows the exact km</h3>
-              <p style={body}>After a crash, a 10 second &quot;I&apos;m OK&quot; countdown. Then the control room gets the exact km and the nearest hospital.</p>
+          <div className="card lift" style={{ padding: 28, borderRadius: 28, display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ flex: '1 1 220px' }}>
+              <span className="pill" style={{ height: 30, background: 'var(--hazardBg)', borderColor: 'var(--hazardBg)', color: 'var(--hazardInk)', fontWeight: 600 }}>Crash SOS</span>
+              <p style={{ ...H3, margin: '16px 0 0' }}>Help knows the exact km</p>
+              <p style={BODY}>After a crash, a 10 second &quot;I&apos;m OK&quot; countdown. Then the control room gets the km and the nearest hospital.</p>
             </div>
-            <div style={{ position: 'relative', width: 120, height: 120 }}>
-              <svg viewBox="0 0 120 120" width="120" height="120" aria-hidden="true"><circle cx="60" cy="60" r="48" fill="none" style={{ stroke: 'var(--line2)' }} strokeWidth="8" /><circle className="v0-count" cx="60" cy="60" r="48" fill="none" style={{ stroke: 'var(--hazard)' }} strokeWidth="8" strokeLinecap="round" strokeDasharray="302" transform="rotate(-90 60 60)" /></svg>
-              <span style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 15, fontWeight: 600 }}>I&apos;m OK?</span>
+            <div style={{ position: 'relative', width: 132, height: 132 }}>
+              <svg viewBox="0 0 132 132" width="132" height="132" aria-hidden="true">
+                {Array.from({ length: 40 }, (_, i) => <line key={i} x1="66" y1="8" x2="66" y2={i % 5 === 0 ? 22 : 17} stroke={i < Math.round((sosLeft / 10) * 40) ? '#E5482A' : '#E1D9CE'} strokeWidth="3" strokeLinecap="round" transform={`rotate(${i * 9} 66 66)`} />)}
+              </svg>
+              <span className="num" style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 40 }}>{sosLeft}</span>
             </div>
           </div>
         </div>
       </section>
 
-      <section id="why" style={{ maxWidth: 1160, margin: '0 auto', padding: '110px 24px 40px' }}>
-        <div className="v0-box" style={{ borderRadius: 28, padding: 'clamp(28px,5vw,56px) clamp(22px,4vw,48px)' }}>
-          <p className="mono" style={{ margin: 0, fontSize: 12, letterSpacing: '.12em', color: 'var(--hazard)' }}>16 DEC 2025 · 4:30 AM · YAMUNA EXPRESSWAY, MATHURA</p>
-          <h2 style={{ margin: '16px 0 0', maxWidth: 900, fontSize: 'clamp(30px,3.4vw,46px)', lineHeight: 1.12, letterSpacing: '-.03em', fontWeight: 500 }}>Buses and cars piled up in dense fog and caught fire. <span style={{ background: 'var(--hazard)', color: '#fff', padding: '0 .14em', borderRadius: 4 }}>13 people died.</span> Nobody behind could see the first stop.</h2>
-          <Stats />
-          <p style={{ margin: '30px 0 0', fontSize: 12, color: 'var(--dim)' }}>Sources: MoRTH, Road Accidents in India 2025 (released 11 Dec 2026); PTI and Hindustan Times, 16 to 17 Dec 2025.</p>
+      <section id="why" style={SECTION}>
+        <div style={{ borderRadius: 40, background: 'var(--ink)', color: '#F2EDE6', padding: '64px 56px' }}>
+          <p style={{ margin: 0, fontSize: 12, fontWeight: 600, letterSpacing: '.08em', color: '#F4A81D' }}>16 DEC 2025 · 4:30 AM · YAMUNA EXPRESSWAY, MATHURA</p>
+          <h2 style={{ margin: '16px 0 0', maxWidth: 900, fontSize: 40, lineHeight: 1.12, fontWeight: 500, letterSpacing: '-.03em' }}>Buses and cars piled up in dense fog and caught fire. <span style={{ color: '#E5482A' }}>13 people died.</span> Nobody behind could see the first stop.</h2>
+          <div aria-hidden="true" style={{ marginTop: 44, height: 120, display: 'flex', alignItems: 'flex-end', gap: 6 }}>
+            {Array.from({ length: 40 }, (_, i) => { const without = i < 20, lit = i < tl; return <span key={i} style={{ flex: 1, height: without ? (lit ? 40 + (i % 5) * 16 : 18) : lit ? 26 : 18, borderRadius: 999, background: lit ? (without ? '#E5482A' : '#1E8A5A') : '#3A342D', transition: 'background .3s,height .3s' }} />; })}
+          </div>
+          <div style={{ marginTop: 14, display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', fontSize: 13, color: '#A39A8E' }}><span>Without warning: every second, another crash</span><span>With Kohra Kavach: everyone warned at once</span></div>
         </div>
       </section>
 
-      <section style={{ maxWidth: 1160, margin: '0 auto', padding: '110px 24px 40px' }}>
-        <p className="v0-kick" style={{ marginBottom: 28 }}>Three views, one shield</p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,300px),1fr))', gap: 18 }}>
-          {VIEWS.map((v) => (
-            <Link key={v.title} href={v.href} className="v0-card v0-box" style={{ borderRadius: 22, padding: 30, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <span className="mono" style={{ fontSize: 12, color: `var(--${v.tone})` }}>{v.path}</span>
-              <span style={{ fontSize: 26, fontWeight: 600, letterSpacing: '-.02em' }}>{v.title}</span>
-              <span style={{ fontSize: 15, lineHeight: 1.6, color: 'var(--mute)' }}>{v.text}</span>
-              <span style={{ marginTop: 8, fontSize: 14, fontWeight: 500, color: `var(--${v.tone})` }}>Open →</span>
-            </Link>
-          ))}
-        </div>
-      </section>
-
-      <section style={{ padding: '100px 0 0' }}>
-        <p className="v0-kick" style={{ maxWidth: 1160, margin: '0 auto 22px', padding: '0 24px' }}>Built on AWS</p>
-        <div style={{ borderTop: '1px solid var(--line)', borderBottom: '1px solid var(--line)', padding: '22px 0', overflow: 'hidden' }}>
-          <div className="v0-marq" style={{ display: 'flex', width: 'max-content', animationDuration: '30s' }}>
-            {[...AWS, ...AWS].map(([n, r, tone], i) => (
-              <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: 10, margin: '0 10px', padding: '10px 18px', borderRadius: 999, border: '1px solid var(--line2)', fontSize: 15, whiteSpace: 'nowrap' }}>
-                <span style={{ width: 7, height: 7, borderRadius: '50%', background: `var(--${tone})` }} />{n}<span style={{ color: 'var(--dim)', fontSize: 13 }}>{r}</span>
-              </span>
-            ))}
+      <section style={SECTION}>
+        <p className="label" style={{ margin: '0 0 20px' }}>Built on AWS</p>
+        <div style={{ overflow: 'hidden', borderRadius: 999 }}>
+          <div className="marq" style={{ display: 'flex', width: 'max-content', gap: 10 }}>
+            {[...AWS, ...AWS].map(([n, r, c], i) => <span key={i} className="pill" style={{ height: 44, fontSize: 15 }}><span className="dot" style={{ background: c }} />{n}<span style={{ color: 'var(--mute)', fontSize: 13 }}>{r}</span></span>)}
           </div>
         </div>
       </section>
 
-      <section style={{ position: 'relative', height: 560, overflow: 'hidden' }}>
-        <svg viewBox="0 0 1440 560" preserveAspectRatio="xMidYMid slice" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} aria-hidden="true">
-          <GlowDefs />
-          <rect className="v0-breathe" x="0" y="0" width="1440" height="560" fill="url(#v0Glow)" transform="translate(0,40)" />
-          <g transform="translate(0,40)"><FogLines lines={art.fogA} cls="v0-waveB" /></g>
-        </svg>
-        <div style={{ position: 'relative', maxWidth: 900, margin: '0 auto', padding: '110px 24px 0', textAlign: 'center' }}>
-          <h2 style={{ margin: 0, fontSize: 'clamp(44px,6vw,84px)', lineHeight: 0.95, letterSpacing: '-.045em', fontWeight: 700 }}>Fog season is here. <span className="ser" style={{ display: 'block' }}>Be seen before it&apos;s too late.</span></h2>
+      <section style={SECTION}>
+        <div className="card" style={{ borderRadius: 40, padding: '88px 32px', textAlign: 'center' }}>
+          <h2 className="kk-h2" style={{ margin: 0, fontSize: 72, lineHeight: 0.98, fontWeight: 600, letterSpacing: '-.045em' }}><span style={{ color: 'var(--soft)' }}>Fog season is here.</span><br />Be seen before it&apos;s too late.</h2>
           <div style={{ marginTop: 32, display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <Link className="v0-cta" href="/drive/">Start driving</Link>
-            <Link className="v0-ghost" href="/control/">Open the control room</Link>
+            <Link href="/drive/" className="btn btn-ink">Start driving</Link>
+            <Link href="/control/" className="btn btn-card">Open the control room</Link>
           </div>
         </div>
       </section>
 
-      <footer className="mono" style={{ maxWidth: 1160, margin: '0 auto', padding: '28px 24px 44px', borderTop: '1px solid var(--line)', display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', fontSize: 12, color: 'var(--dim)' }}>
-        <span>Kohra Kavach · कोहरा कवच · Team Gajar Ka Halwa Era</span>
-        <span>Never use your phone while driving. Warnings are spoken.</span>
+      <footer style={{ maxWidth: 1240, margin: '0 auto', padding: '40px 32px 48px', display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', fontSize: 13, color: 'var(--mute)' }}>
+        <span>Kohra Kavach · <span className="hi">कोहरा कवच</span></span>
+        <span>Never touch your phone while driving. Warnings are spoken.</span>
       </footer>
     </div>
+  );
+}
+
+function floatStyle(extra: React.CSSProperties): React.CSSProperties {
+  return { position: 'absolute', background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 22, padding: '14px 16px', boxShadow: '0 18px 40px rgba(22,19,15,.08)', display: 'flex', alignItems: 'center', gap: 12, ...extra };
+}
+function iconBox(bg: string): React.CSSProperties {
+  return { width: 40, height: 40, borderRadius: 12, background: bg, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none' };
+}
+function tagStyle(g: { l: number; t: number; bg: string; fg: string }): React.CSSProperties {
+  return { position: 'absolute', left: `${g.l}%`, top: `${g.t}%`, transform: 'translate(-50%,-140%)', padding: '5px 10px', borderRadius: 999, background: g.bg, color: g.fg, fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', boxShadow: '0 8px 18px rgba(22,19,15,.12)' };
+}
+function MapBackdrop() {
+  return (
+    <>
+      <path d="M0 0H1000V620H0Z" fill="#ECE5D6" />
+      <path d="M40 420 C 140 380 220 470 320 520 S 470 610 520 640 L 0 640 Z" fill="#E4DBC8" />
+      <path d="M620 -10 C 700 60 760 40 860 90 S 1010 120 1010 120 L 1010 -10 Z" fill="#E4DBC8" />
+      <path d="M560 470 C 640 450 720 520 760 600 L 900 640 L 980 520 C 900 470 760 420 660 430 Z" fill="#E6DED0" />
+      <path d="M-20 300 C 120 280 200 360 260 440 S 380 600 420 650" fill="none" stroke="#BCD5D6" strokeWidth="26" strokeLinecap="round" />
+      <path d="M520 -20 C 540 120 600 200 700 230 S 880 260 1020 330" fill="none" stroke="#F2C25A" strokeWidth="5" strokeLinecap="round" />
+      <path d="M120 640 C 200 520 300 470 420 430" fill="none" stroke="#F2C25A" strokeWidth="4" strokeLinecap="round" />
+    </>
+  );
+}
+function Vehicle({ x, y, a, len, fill }: { x: number; y: number; a: number; len: number; fill: string }) {
+  return (
+    <g transform={`translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${a.toFixed(1)})`}>
+      <rect x={-len / 2} y="-7" width={len} height="14" rx="4" fill={fill} stroke="#16130F" strokeOpacity=".25" strokeWidth="1" />
+      <rect x={len / 2 - 6} y="-5" width="4" height="10" rx="1.5" fill="#16130F" fillOpacity=".55" />
+    </g>
   );
 }

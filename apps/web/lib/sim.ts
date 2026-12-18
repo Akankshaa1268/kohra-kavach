@@ -1,10 +1,11 @@
 'use client';
-import { YAMUNA, PROFILES, pointAtChainage, type Alert, type VehicleType } from '@kk/core';
+import { PROFILES, pointAtChainage, type Alert, type Corridor, type VehicleType } from '@kk/core';
 
 /**
  * Simulated traffic for the demo. Each vehicle sends telemetry exactly like a phone,
  * reacts to its own warnings (slows or stops), and a vehicle that has to stop reports
  * a stop itself, so warnings ripple back down the queue the way a real pileup would.
+ * It runs on whichever expressway the control room has open.
  */
 interface SimVehicle {
   vid: string;
@@ -22,19 +23,20 @@ interface SimVehicle {
 
 type Publish = (topic: string, payload: unknown) => void;
 
+/** km relative to the corridor's demo point. */
 const LAYOUT: { type: VehicleType; km: number; dir: 1 | -1; cruise: number }[] = [
-  { type: 'car', km: 124.6, dir: 1, cruise: 60 },
-  { type: 'truck', km: 124.38, dir: 1, cruise: 50 },
-  { type: 'car', km: 124.2, dir: 1, cruise: 60 },
-  { type: 'bus', km: 123.98, dir: 1, cruise: 55 },
-  { type: 'bike', km: 123.8, dir: 1, cruise: 45 },
-  { type: 'car', km: 123.6, dir: 1, cruise: 60 },
-  { type: 'truck', km: 123.35, dir: 1, cruise: 45 },
-  { type: 'car', km: 123.15, dir: 1, cruise: 55 },
-  { type: 'car', km: 127.8, dir: -1, cruise: 70 },
-  { type: 'truck', km: 128.3, dir: -1, cruise: 50 },
-  { type: 'bus', km: 128.9, dir: -1, cruise: 55 },
-  { type: 'car', km: 129.4, dir: -1, cruise: 65 }
+  { type: 'car', km: 0.6, dir: 1, cruise: 60 },
+  { type: 'truck', km: 0.38, dir: 1, cruise: 50 },
+  { type: 'car', km: 0.2, dir: 1, cruise: 60 },
+  { type: 'bus', km: -0.02, dir: 1, cruise: 55 },
+  { type: 'bike', km: -0.2, dir: 1, cruise: 45 },
+  { type: 'car', km: -0.4, dir: 1, cruise: 60 },
+  { type: 'truck', km: -0.65, dir: 1, cruise: 45 },
+  { type: 'car', km: -0.85, dir: 1, cruise: 55 },
+  { type: 'car', km: 3.8, dir: -1, cruise: 70 },
+  { type: 'truck', km: 4.3, dir: -1, cruise: 50 },
+  { type: 'bus', km: 4.9, dir: -1, cruise: 55 },
+  { type: 'car', km: 5.4, dir: -1, cruise: 65 }
 ];
 
 export class TrafficSim {
@@ -42,18 +44,20 @@ export class TrafficSim {
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticks = 0;
 
-  constructor(private publish: Publish, private onLog: (s: string) => void = () => {}) {}
+  constructor(private corridor: Corridor, private publish: Publish, private onLog: (s: string) => void = () => {}) {}
 
   get running() { return !!this.timer; }
+  get roadId() { return this.corridor.id; }
 
   start() {
     if (this.timer) return;
     const tag = Math.random().toString(36).slice(2, 5);
+    const base = this.corridor.demoKm;
     this.ticks = 0;
     this.vehicles = LAYOUT.map((l, i) => ({
       vid: `sim-${l.type}-${tag}${String(i + 1).padStart(2, '0')}`,
       type: l.type,
-      ch: l.km * 1000,
+      ch: (base + l.km) * 1000,
       dir: l.dir,
       speed: l.cruise,
       cruise: l.cruise,
@@ -103,13 +107,14 @@ export class TrafficSim {
   }
 
   private event(v: SimVehicle, kind: 'brake' | 'stop') {
-    const p = pointAtChainage(YAMUNA, v.ch);
+    const p = pointAtChainage(this.corridor.road, v.ch);
     const heading = v.dir === 1 ? p.bearing : (p.bearing + 180) % 360;
-    this.publish(`kk/events/${v.vid}`, { vid: v.vid, type: v.type, kind, lat: p.lat, lon: p.lon, speedKmh: Math.round(v.speed), heading, road: 'yamuna', ts: Date.now(), sim: true });
+    this.publish(`kk/events/${v.vid}`, { vid: v.vid, type: v.type, kind, lat: p.lat, lon: p.lon, speedKmh: Math.round(v.speed), heading, road: this.corridor.id, ts: Date.now(), sim: true });
   }
 
   private tick(dt: number) {
     const now = Date.now();
+    const lo = (this.corridor.demoKm - 15) * 1000, hi = (this.corridor.demoKm + 25) * 1000;
     this.ticks++;
     for (const v of this.vehicles) {
       const prof = PROFILES[v.type];
@@ -120,8 +125,8 @@ export class TrafficSim {
       // A slowed (not stopped) vehicle speeds back up once the warning has passed.
       if (v.target > 0 && v.target < v.cruise && now > v.resumeAt) v.target = v.cruise;
       v.ch += v.dir * (v.speed / 3.6) * dt;
-      if (v.ch > 150000) v.ch = 110000;
-      if (v.ch < 105000) v.ch = 140000;
+      if (v.ch > hi) v.ch = lo + 5000;
+      if (v.ch < lo) v.ch = hi - 5000;
 
       if (v.speed === 0) {
         v.stoppedSince ||= now;
@@ -135,9 +140,9 @@ export class TrafficSim {
     }
     if (this.ticks % 4 === 0) {
       for (const v of this.vehicles) {
-        const p = pointAtChainage(YAMUNA, v.ch);
+        const p = pointAtChainage(this.corridor.road, v.ch);
         const heading = v.dir === 1 ? p.bearing : (p.bearing + 180) % 360;
-        this.publish(`kk/telemetry/${v.vid}`, { vid: v.vid, type: v.type, lat: p.lat, lon: p.lon, speedKmh: Math.round(v.speed), heading, road: 'yamuna', ts: now, sim: true });
+        this.publish(`kk/telemetry/${v.vid}`, { vid: v.vid, type: v.type, lat: p.lat, lon: p.lon, speedKmh: Math.round(v.speed), heading, road: this.corridor.id, ts: now, sim: true });
       }
     }
   }

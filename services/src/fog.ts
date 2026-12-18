@@ -6,11 +6,11 @@ import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb, ttlIn } from './lib/ddb.ts';
 import { env } from './lib/env.ts';
 
-export const handler = async (f: { visibilityM?: number; level?: string; km?: string; source?: string; vid?: string; ts?: number }) => {
+export const handler = async (f: { road?: string; visibilityM?: number; level?: string; km?: string; source?: string; vid?: string; ts?: number }) => {
   if (typeof f?.visibilityM !== 'number') return { skipped: true };
   await ddb.send(new PutCommand({
     TableName: env.fog,
-    Item: { segment: 'yamuna', visibilityM: Math.round(f.visibilityM), level: f.level, km: f.km, source: f.source, vid: f.vid, ts: f.ts ?? Date.now(), ttl: ttlIn(10 * 60) }
+    Item: { segment: f.road ?? 'yamuna', visibilityM: Math.round(f.visibilityM), level: f.level, km: f.km, source: f.source, vid: f.vid, ts: f.ts ?? Date.now(), ttl: ttlIn(10 * 60) }
   }));
   return { ok: true };
 };
