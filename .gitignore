@@ -25,3 +25,18 @@ aws-whoami.txt
 
 local/tomtom-key.txt
 patch_relay.py
+local/tiles-cache/
+local/tiles-cache.zip
+local/tiles-log.txt
+local/fetch-tiles.mjs
+local/fetch-tiles.bat
+local/build-web.bat
+local/build-log.txt
+local/out.zip
+local/voices.bat
+local/voices.txt
+local/tts/
+local/tts.bat
+local/tts.ps1
+local/tts.zip
+local/commit.bat

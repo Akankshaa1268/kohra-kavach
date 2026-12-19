@@ -464,7 +464,10 @@ export default function DrivePage() {
       <main style={{ minHeight: '100dvh', maxWidth: 480, margin: '0 auto', padding: '20px 20px 18px', display: 'flex', flexDirection: 'column', position: 'relative' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <span style={{ height: 32, padding: '0 12px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', fontSize: 13, fontWeight: 600, background: chipBg }}>{PROFILES[vtype].label} · {mode === 'demo' ? 'Demo' : 'GPS'}</span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600 }}><span className={live ? 'blink dot' : 'dot'} style={{ background: brake ? '#FFFFFF' : live ? '#1E8A5A' : '#F4A81D' }} />{live ? 'Live' : status}</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600 }}><span className={live ? 'blink dot' : 'dot'} style={{ background: brake ? '#FFFFFF' : live ? '#1E8A5A' : '#F4A81D' }} />{live ? 'Live' : status}</span>
+            {langBtn}
+          </span>
         </div>
         <p style={{ margin: '10px 0 0', fontSize: 14, opacity: 0.75 }}>{corridor.short} · {pos ? kmLabel(pos.chainageM) : '…'} · towards {towards}</p>
 
@@ -494,7 +497,7 @@ export default function DrivePage() {
           </label>
           <div style={{ padding: '14px 16px', borderRadius: 20, background: cardBg }}>
             <p style={{ margin: 0, fontSize: 13, fontWeight: 500, opacity: 0.7 }}>Safe speed</p>
-            <p className="num" style={{ margin: '6px 0 0', fontSize: 30, lineHeight: 1 }}>{alert ? alert.safeSpeedKmh : safe}<span style={{ fontSize: 15, opacity: 0.6, letterSpacing: '-.02em' }}> km/h</span></p>
+            <p className="num" style={{ margin: '6px 0 0', fontSize: 30, lineHeight: 1 }}>{alert ? Math.min(alert.safeSpeedKmh, safe) : safe}<span style={{ fontSize: 15, opacity: 0.6, letterSpacing: '-.02em' }}> km/h</span></p>
             <p style={{ margin: '6px 0 0', fontSize: 12, fontWeight: 600, color: brake ? '#FFFFFF' : speed > safe ? (warn ? '#16130F' : '#B8321A') : '#1E8A5A' }}>You: {speed} km/h{speed <= safe ? ' · good' : ''}</p>
           </div>
         </div>
