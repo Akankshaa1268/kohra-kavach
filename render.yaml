@@ -1,0 +1,15 @@
+# One free web service: the built site, the MQTT broker and the hazard engine (local/relay.mjs).
+# This stands in for the AWS stack until it is deployed with `npm run deploy`.
+services:
+  - type: web
+    name: kohra-kavach
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build:web
+    startCommand: npm run local
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.12.0
+      - key: TOMTOM_KEY
+        sync: false

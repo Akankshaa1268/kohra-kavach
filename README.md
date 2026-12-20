@@ -97,6 +97,16 @@ For live traffic, make a free key at developer.tomtom.com and put it in `local/t
 
 On Windows, double-click `start-local.bat` to do all of this.
 
+### Try phone to phone with two tabs
+
+1. Open `/drive/` in one tab, pick **Car**, keep **Demo drive** and press **Start driving**.
+2. A few seconds later open `/drive/` in a second tab, pick **Truck** and press **Start driving**. It joins at the same spot, just behind the car.
+3. Press **Hard brake** in the car tab. The truck tab turns red with BRAKE NOW and stops in time.
+
+## Host it for free (Render)
+
+`render.yaml` runs the same relay as one free web service: the site, the MQTT broker and the hazard engine on one address. In Render pick **New > Blueprint**, choose this repo and add your `TOMTOM_KEY`. The free plan sleeps after 15 minutes, so the first visit takes about a minute to wake up. This stands in for the AWS stack until it is deployed.
+
 ## Deploy to AWS
 
 ```bash

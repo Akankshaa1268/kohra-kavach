@@ -21,13 +21,16 @@ export function loadConfig(): Promise<AppConfig> {
     if (raw.mode === 'local' || !raw.identityPoolId || raw.identityPoolId.startsWith('REPLACE')) {
       const host = window.location.hostname || 'localhost';
       const port = raw.localPort ?? 8787;
+      // Hosted on a server (https, or the relay's own port): talk to the same address the page came from.
+      const sameOrigin = window.location.protocol === 'https:' || window.location.port === String(port);
+      const origin = sameOrigin ? window.location.origin : `http://${host}:${port}`;
       return {
         mode: 'local',
         region: raw.region ?? 'ap-south-1',
         identityPoolId: '',
         iotEndpoint: '',
-        apiUrl: `http://${host}:${port}`,
-        localMqttUrl: `ws://${host}:${port}/mqtt`
+        apiUrl: origin,
+        localMqttUrl: `${origin.replace(/^http/, 'ws')}/mqtt`
       };
     }
     return { ...(raw as AppConfig), mode: 'aws', apiUrl: raw.apiUrl!.replace(/\/+$/, '') };
